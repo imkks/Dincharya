@@ -1,0 +1,271 @@
+import { useRef, useState } from 'react';
+import { useDayline } from '../lib/store';
+import { Bar, Card, CheckRow, Eyebrow } from '../components/ui';
+import { clamp, fmtDuration, fmtTime } from '../lib/time';
+
+function WaterBottle() {
+  const { state, update, toast } = useDayline();
+  const [ticked, setTicked] = useState(0);
+  const frac = clamp(state.waterMl / state.waterGoalMl, 0, 1);
+  const glasses = Math.round(state.waterMl / 250);
+  const goalGlasses = Math.round(state.waterGoalMl / 250);
+  const add = (ml: number) => {
+    update((d) => { d.waterMl = clamp(d.waterMl + ml, 0, d.waterGoalMl); });
+    if (ml > 0) { setTicked(Date.now()); if (state.waterMl + ml >= state.waterGoalMl) toast('Water goal smashed 💧🎉'); }
+  };
+  const waterY = 268 - frac * 196;
+  return (
+    <Card icon="💧" iconColor="#2e7fd9" title="Drink up" sub="Tap the bottle to log a glass (250 ml)">
+      <div className="bottle-wrap">
+        <button className="bottle-btn" onClick={() => add(250)} aria-label={`Log a glass of water. Currently ${glasses} of ${goalGlasses} glasses.`}>
+          <svg width="150" height="300" viewBox="0 0 150 300" aria-hidden>
+            <defs>
+              <clipPath id="bottle-clip">
+                <path d="M58 34 h34 v26 c22 12 30 30 30 56 v150 a22 22 0 0 1 -22 22 h-50 a22 22 0 0 1 -22 -22 v-150 c0 -26 8 -44 30 -56 z" />
+              </clipPath>
+            </defs>
+            <rect x="54" y="12" width="42" height="24" rx="7" fill="#2e7fd9" />
+            <g clipPath="url(#bottle-clip)">
+              <rect x="20" y="30" width="110" height="262" fill="rgba(120,180,240,0.16)" />
+              <g className="wave-anim">
+                <path d={`M-60 ${waterY} q14 -9 28 0 t28 0 t28 0 t28 0 t28 0 t28 0 t28 0 t28 0 V300 H-60 Z`} fill="#3f9be0" opacity="0.9" />
+              </g>
+              <rect x="20" y={waterY + 6} width="110" height="262" fill="#2e7fd9" opacity="0.35" />
+              {[0.25, 0.5, 0.75].map((f) => (
+                <line key={f} x1="98" x2="116" y1={268 - f * 196} y2={268 - f * 196} stroke="rgba(255,255,255,0.75)" strokeWidth="2.5" strokeLinecap="round" />
+              ))}
+            </g>
+            <path d="M58 34 h34 v26 c22 12 30 30 30 56 v150 a22 22 0 0 1 -22 22 h-50 a22 22 0 0 1 -22 -22 v-150 c0 -26 8 -44 30 -56 z"
+              fill="none" stroke="#7db3ec" strokeWidth="4" />
+            <text x="75" y="196" textAnchor="middle" fontSize="21" fontWeight="800" fill={frac > 0.32 ? '#fff' : '#2e7fd9'}>
+              {glasses}/{goalGlasses}
+            </text>
+            <text x="75" y="216" textAnchor="middle" fontSize="11" fill={frac > 0.32 ? '#e3f1fd' : '#7a748c'}>glasses</text>
+          </svg>
+          {ticked > 0 && <span key={ticked} className="ticked">Ticked! ✓</span>}
+        </button>
+        <div className="droplets" aria-hidden>
+          {Array.from({ length: goalGlasses }, (_, i) => (
+            <span key={i} className={i < glasses ? 'on' : ''}>💧</span>
+          ))}
+        </div>
+        <div className="row wrap" style={{ justifyContent: 'center' }}>
+          <button className="btn small" onClick={() => add(250)}>+250 ml</button>
+          <button className="btn small ghost" onClick={() => add(500)}>+500 ml</button>
+          <button className="btn small ghost" onClick={() => add(-250)} disabled={state.waterMl === 0}>Undo</button>
+        </div>
+        <p className="muted small">{state.waterMl} ml of {state.waterGoalMl} ml · syncs with your Today card</p>
+      </div>
+    </Card>
+  );
+}
+
+/* Sleep arc: bedtime range 20:00–02:00 on the left half, wake 04:00–10:00 on the right. */
+const ARC = { cx: 190, cy: 180, r: 140 };
+function arcPoint(frac: number): [number, number] {
+  const a = Math.PI * (1 - frac);
+  return [ARC.cx + ARC.r * Math.cos(a), ARC.cy - ARC.r * Math.sin(a)];
+}
+const bedToFrac = (mins: number) => {
+  const rel = mins >= 12 * 60 ? mins - 20 * 60 : mins + 4 * 60; // 20:00 -> 0, 02:00 -> 360
+  return clamp(rel / 360, 0, 0.5);
+};
+const wakeToFrac = (mins: number) => 0.5 + clamp((mins - 4 * 60) / 360, 0, 0.5);
+const fracToBed = (f: number) => (20 * 60 + f * 720) % 1440;
+const fracToWake = (f: number) => 4 * 60 + (f - 0.5) * 720;
+
+function SleepArc() {
+  const { state, update } = useDayline();
+  const svgRef = useRef<SVGSVGElement>(null);
+  const dragging = useRef<'bed' | 'wake' | null>(null);
+
+  const duration = (state.wake + 1440 - state.bedtime) % 1440;
+  const quality = duration >= 7.5 * 60 ? 'Well rested' : duration >= 6.5 * 60 ? 'Decent' : 'Too short';
+  const onTarget = duration >= 7.5 * 60 && duration <= 9 * 60;
+
+  const setFromPointer = (e: React.PointerEvent) => {
+    if (!dragging.current || !svgRef.current) return;
+    const rect = svgRef.current.getBoundingClientRect();
+    const x = ((e.clientX - rect.left) / rect.width) * 380;
+    const y = ((e.clientY - rect.top) / rect.height) * 220;
+    let angle = Math.atan2(ARC.cy - y, x - ARC.cx); // 0..pi across the arc
+    angle = clamp(angle, 0, Math.PI);
+    const frac = 1 - angle / Math.PI;
+    const snap = (m: number) => Math.round(m / 15) * 15;
+    if (dragging.current === 'bed') {
+      const f = clamp(frac, 0, 0.5);
+      update((d) => { d.bedtime = snap(fracToBed(f)) % 1440; });
+    } else {
+      const f = clamp(frac, 0.5, 1);
+      update((d) => { d.wake = snap(fracToWake(f)); });
+    }
+  };
+
+  const [bx, by] = arcPoint(bedToFrac(state.bedtime));
+  const [wx, wy] = arcPoint(wakeToFrac(state.wake));
+  const arcPath = (f1: number, f2: number) => {
+    const [x1, y1] = arcPoint(f1), [x2, y2] = arcPoint(f2);
+    return `M${x1} ${y1} A${ARC.r} ${ARC.r} 0 0 1 ${x2} ${y2}`;
+  };
+  const step = (which: 'bed' | 'wake', delta: number) => update((d) => {
+    if (which === 'bed') d.bedtime = (d.bedtime + delta + 1440) % 1440;
+    else d.wake = clamp(d.wake + delta, 3 * 60, 12 * 60);
+  });
+
+  return (
+    <Card icon="🌙" iconColor="#5b6abf" title="Set your sleep" sub="Drag the moon and sun, or use the steppers">
+      <svg ref={svgRef} viewBox="0 0 380 220" style={{ width: '100%', display: 'block', touchAction: 'none' }}
+        onPointerMove={setFromPointer}
+        onPointerUp={() => { dragging.current = null; }}
+        role="img" aria-label={`Sleep from ${fmtTime(state.bedtime)} to ${fmtTime(state.wake)}, ${fmtDuration(duration)}`}>
+        <path d={arcPath(0, 1)} fill="none" stroke="var(--track)" strokeWidth="20" strokeLinecap="round" />
+        <path d={arcPath(bedToFrac(state.bedtime), wakeToFrac(state.wake))} fill="none" stroke="#5b6abf"
+          strokeWidth="20" strokeLinecap="round" opacity="0.9" />
+        <g className="sleep-handle" transform={`translate(${bx},${by})`}
+          onPointerDown={(e) => { dragging.current = 'bed'; (e.target as Element).setPointerCapture?.(e.pointerId); }}>
+          <circle r="21" fill="#2e3560" stroke="#fff" strokeWidth="3" />
+          <text textAnchor="middle" dy="6" fontSize="17">🌙</text>
+        </g>
+        <g className="sleep-handle" transform={`translate(${wx},${wy})`}
+          onPointerDown={(e) => { dragging.current = 'wake'; (e.target as Element).setPointerCapture?.(e.pointerId); }}>
+          <circle r="21" fill="#f2b84b" stroke="#fff" strokeWidth="3" />
+          <text textAnchor="middle" dy="6" fontSize="17">☀️</text>
+        </g>
+        <text x={ARC.cx} y={ARC.cy - 46} textAnchor="middle" fontSize="34" fontWeight="800" fill="var(--text)">
+          {fmtDuration(duration)}
+        </text>
+        <text x={ARC.cx} y={ARC.cy - 20} textAnchor="middle" fontSize="14" fill="var(--muted)">{quality}</text>
+      </svg>
+      <div className="row wrap" style={{ justifyContent: 'center' }}>
+        <span className="chip">🌙 Bed
+          <button aria-label="Bedtime 15 minutes earlier" onClick={() => step('bed', -15)}>−</button>
+          <strong>{fmtTime(state.bedtime)}</strong>
+          <button aria-label="Bedtime 15 minutes later" onClick={() => step('bed', 15)}>+</button>
+        </span>
+        <span className="chip">☀️ Wake
+          <button aria-label="Wake 15 minutes earlier" onClick={() => step('wake', -15)}>−</button>
+          <strong>{fmtTime(state.wake)}</strong>
+          <button aria-label="Wake 15 minutes later" onClick={() => step('wake', 15)}>+</button>
+        </span>
+        <span className="chip" style={onTarget ? { background: '#d8f5e3', color: '#1d6b45' } : {}}>
+          {onTarget ? '✓ On target' : 'Goal 8h'}
+        </span>
+      </div>
+    </Card>
+  );
+}
+
+function SleepWeek() {
+  const { state } = useDayline();
+  const avg = state.sleepWeek.reduce((a, b) => a + b, 0) / state.sleepWeek.length;
+  const good = state.sleepWeek.filter((h) => h >= 7).length;
+  const pts = state.sleepWeek.map((h, i) => [36 + i * 52, 128 - (h - 5) * 26] as [number, number]);
+  const days = ['Thu', 'Fri', 'Sat', 'Sun', 'Mon', 'Tue', 'Wed'];
+  const todayIdx = (new Date().getDay() + 3) % 7;
+  return (
+    <Card icon="⭐" iconColor="#2e3560" title="Last 7 nights" sub={`avg ${fmtDuration(avg * 60)} · ${good} good nights`}>
+      <svg viewBox="0 0 380 168" style={{ width: '100%', display: 'block' }} role="img" aria-label="Sleep duration, last 7 nights">
+        <rect width="380" height="168" rx="16" fill="#1a2048" />
+        {Array.from({ length: 42 }, (_, i) => (
+          <circle key={i} cx={(i * 89) % 380} cy={(i * 53) % 120} r={i % 6 === 0 ? 1.8 : 1.1} fill="#fff" opacity="0.7" />
+        ))}
+        <line x1="20" x2="360" y1={128 - 2 * 26} y2={128 - 2 * 26} stroke="#f2c14e" strokeDasharray="4 5" opacity="0.7" />
+        <text x="356" y={128 - 2 * 26 - 6} textAnchor="end" fontSize="10" fill="#f2c14e">7h</text>
+        <polyline points={pts.map((p) => p.join(',')).join(' ')} fill="none" stroke="#a8c8f7" strokeWidth="2.5" strokeLinejoin="round" />
+        {pts.map(([x, y], i) => (
+          <g key={i}>
+            <circle cx={x} cy={y} r="5" fill={state.sleepWeek[i] >= 7 ? '#f2c14e' : '#7db3ec'} stroke="#1a2048" strokeWidth="2" />
+            <text x={x} y={y - 11} textAnchor="middle" fontSize="10.5" fill="#dbe7fd">{state.sleepWeek[i].toFixed(1)}h</text>
+            <text x={x} y="156" textAnchor="middle" fontSize="11" fill="#9aa5d4">
+              {days[(todayIdx - 6 + i + 7) % 7]}
+            </text>
+          </g>
+        ))}
+      </svg>
+    </Card>
+  );
+}
+
+function Steps() {
+  const { state, update, toast } = useDayline();
+  const max = Math.max(...state.stepsWeek, state.stepsGoal);
+  const days = ['Thu', 'Fri', 'Sat', 'Sun', 'Mon', 'Tue', 'Wed'];
+  const todayIdx = (new Date().getDay() + 3) % 7;
+  return (
+    <Card icon="👣" iconColor="#43b581" title="Steps" sub={`${Math.max(0, state.stepsGoal - state.steps).toLocaleString()} to your ${state.stepsGoal.toLocaleString()} goal`}>
+      <div className="row">
+        <span className="big-num">{state.steps.toLocaleString()}</span>
+        <span className="spacer" />
+        <button className="btn small" onClick={() => {
+          update((d) => {
+            d.steps += 1000;
+            d.stepsWeek[d.stepsWeek.length - 1] = d.steps;
+          });
+          toast(state.steps + 1000 >= state.stepsGoal ? 'Step goal reached 👣🎉' : '+1,000 steps logged 👣');
+        }}>Log a walk +1,000</button>
+      </div>
+      <div style={{ margin: '12px 0' }}><Bar value={state.steps / state.stepsGoal} color="#43b581" /></div>
+      <svg viewBox="0 0 380 120" style={{ width: '100%', display: 'block' }} role="img" aria-label="Steps this week">
+        <path d="M0 96 Q120 58 240 84 T380 70 V120 H0 Z" fill="#a9d69b" opacity="0.65" />
+        <g transform="translate(338,38)">
+          <path d="M-7 44 L-4 0 H4 L7 44 Z" fill="#fff" />
+          <path d="M-5.6 30 H5.6 L4.8 18 H-4.8 Z" fill="#e5484d" />
+          <rect x="-6" y="-9" width="12" height="10" rx="2" fill="#f2b84b" />
+        </g>
+        {state.stepsWeek.map((v, i) => {
+          const h = (v / max) * 78;
+          const isToday = i === state.stepsWeek.length - 1;
+          return (
+            <g key={i}>
+              <rect x={26 + i * 48} y={100 - h} width="30" height={h} rx="8"
+                fill={isToday ? '#43b581' : 'rgba(67,181,129,0.4)'} />
+              <text x={41 + i * 48} y="116" textAnchor="middle" fontSize="10.5" fill="var(--muted)">
+                {days[(todayIdx - 6 + i + 7) % 7]}
+              </text>
+            </g>
+          );
+        })}
+      </svg>
+    </Card>
+  );
+}
+
+export default function Health() {
+  const { state, update, toast } = useDayline();
+  const done = state.habits.filter((h) => h.done).length;
+  return (
+    <div>
+      <Eyebrow>Health</Eyebrow>
+      <h2 className="page-title">Small taps, <em>healthy days</em></h2>
+      <div className="grid grid-2">
+        <WaterBottle />
+        <div className="grid" style={{ gap: 18, alignContent: 'start' }}>
+          <SleepArc />
+          <SleepWeek />
+        </div>
+        <Steps />
+        <Card icon="🌿" iconColor="#43b581" title="Daily habits" sub={`${done} of ${state.habits.length} done today`}>
+          {state.habits.map((h, i) => (
+            <div key={h.id} className="row">
+              <span className="muted small" style={{ fontFamily: 'var(--font-mono)', width: 20 }}>{i + 1}.</span>
+              <div style={{ flex: 1 }}>
+                <CheckRow done={h.done} onToggle={() => {
+                  update((d) => {
+                    const x = d.habits.find((y) => y.id === h.id)!;
+                    x.done = !x.done;
+                    x.streak = Math.max(0, x.streak + (x.done ? 1 : -1));
+                  });
+                  if (!h.done && done + 1 === state.habits.length) toast('All habits done today 🌿🎉');
+                }}>
+                  {h.icon} {h.name}
+                </CheckRow>
+              </div>
+              <span className="habit-streak">🔥 {h.streak}d</span>
+            </div>
+          ))}
+          <div style={{ marginTop: 12 }}><Bar value={state.habits.length ? done / state.habits.length : 0} /></div>
+        </Card>
+      </div>
+    </div>
+  );
+}
