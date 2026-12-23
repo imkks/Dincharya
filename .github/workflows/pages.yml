@@ -1,0 +1,63 @@
+name: Deploy GitHub Pages (manual)
+
+# Manual deploy only — run from the Actions tab when you want to publish
+# the web app to https://imkks.github.io/Dincharya/
+# (Repo Settings -> Pages -> Source must be "GitHub Actions".)
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build web app for Pages
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Project-site base path; local/Vercel builds keep base '/'.
+      - name: Build with Pages base path
+        run: npm run build
+        env:
+          VITE_BASE: /Dincharya/
+
+      # App uses hash routing (#/today, #/privacy, ...), so no SPA
+      # fallback is strictly needed; 404.html copy is a harmless safety
+      # net for direct non-hash URLs.
+      - name: Add 404 fallback
+        run: cp dist/index.html dist/404.html
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v4
