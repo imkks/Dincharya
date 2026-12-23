@@ -1,0 +1,51 @@
+{
+  "name": "Dincharya \u2014 Life Planner",
+  "short_name": "Dincharya",
+  "description": "Your day, goals, health, money, family, reading and reflection in one calm, tactile dashboard. Local-first, no account.",
+  "lang": "en",
+  "start_url": ".",
+  "scope": ".",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#fff8e1",
+  "theme_color": "#1a1e3d",
+  "categories": [
+    "productivity",
+    "health",
+    "lifestyle"
+  ],
+  "icons": [
+    {
+      "src": "icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Today",
+      "url": "./#/today"
+    },
+    {
+      "name": "Health \u2014 log water",
+      "url": "./#/health"
+    },
+    {
+      "name": "Journal \u2014 close the day",
+      "url": "./#/journal"
+    }
+  ]
+}

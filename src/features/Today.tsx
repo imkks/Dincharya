@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { useDayline } from '../lib/store';
-import { Bar, Card, CheckRow, Eyebrow, Modal, Ring } from '../components/ui';
+import { useEffect, useRef, useState } from 'react';
+import { useDincharya } from '../lib/store';
+import { Bar, Card, CheckRow, Empty, Eyebrow, Modal, Ring } from '../components/ui';
+import { addWater, defaultTimer, habitDoneOn, live, logPages, snapBlockEnd, snapBlockStart, spentOn, timerRemainingSec, todayHealth, touch } from '../lib/domain';
+import { stamp } from '../lib/domain';
 import type { Block, SkyMode } from '../lib/types';
 import {
   clamp, daysUntil, fmtDateShort, fmtDuration, fmtTime, greetingForHour, money,
-  parseTime, skyPhaseForHour, todayIso, uid, type SkyPhase,
+  parseTime, skyPhaseForHour, uid, type SkyPhase,
 } from '../lib/time';
 
 const SKIES: Record<SkyPhase, { top: string; mid: string; low: string; hill1: string; hill2: string; hill3: string; sun: string; sunY: number }> = {
@@ -109,36 +111,42 @@ function DayDial({ blocks, nowMins }: { blocks: Block[]; nowMins: number }) {
 const AXIS_START = 6 * 60, AXIS_END = 22 * 60;
 const pct = (mins: number) => ((mins - AXIS_START) / (AXIS_END - AXIS_START)) * 100;
 
-function Timeline({ nowMins, onEdit }: { nowMins: number; onEdit: (b: Block) => void }) {
-  const { state, update } = useDayline();
+function Timeline({ nowMins, onEdit, onAdd }: { nowMins: number; onEdit: (b: Block) => void; onAdd: () => void }) {
+  const { state, update } = useDincharya();
   const ref = useRef<HTMLDivElement>(null);
   const drag = useRef<{ id: string; startX: number; origStart: number; moved: boolean } | null>(null);
   const [dragId, setDragId] = useState<string | null>(null);
-  const blocks = [...state.blocks].sort((a, b) => a.start - b.start);
+  const blocks = live(state.blocks).filter((b) => b.date === state.date).sort((a, b) => a.start - b.start);
   const planned = blocks.reduce((a, b) => a + (b.end - b.start), 0);
   const current = blocks.find((b) => nowMins >= b.start && nowMins < b.end);
   const doneMins = blocks.reduce((a, b) => a + clamp(Math.min(b.end, nowMins) - b.start, 0, b.end - b.start), 0);
   const freeMins = (AXIS_END - AXIS_START) - planned;
 
-  const overlaps = (id: string, start: number, end: number) =>
-    state.blocks.some((b) => b.id !== id && start < b.end && end > b.start);
-
   const moveBlock = (id: string, newStart: number) => {
-    const block = state.blocks.find((b) => b.id === id);
+    const block = blocks.find((b) => b.id === id);
     if (!block) return;
     const dur = block.end - block.start;
-    const snapped = clamp(Math.round(newStart / 15) * 15, AXIS_START, AXIS_END - dur);
-    if (overlaps(id, snapped, snapped + dur)) return;
+    const snapped = snapBlockStart(blocks, id, newStart, AXIS_START, AXIS_END);
+    if (snapped === null) return;
     update((d) => {
       const b = d.blocks.find((x) => x.id === id)!;
-      b.start = snapped; b.end = snapped + dur;
+      b.start = snapped; b.end = snapped + dur; touch(b);
     });
   };
+
+  const resizeBlock = (id: string, newEnd: number) => {
+    const snapped = snapBlockEnd(blocks, id, newEnd, AXIS_END);
+    if (snapped === null) return;
+    update((d) => { const b = d.blocks.find((x) => x.id === id)!; b.end = snapped; touch(b); });
+  };
+  const resizeDrag = useRef<{ id: string; startX: number; origEnd: number } | null>(null);
 
   return (
     <Card icon="🗓️" iconColor="#6c6ce5" title="Your day"
       sub={`${blocks.length} blocks · ${fmtDuration(planned)} planned${current ? ` · now: ${current.title}` : ''}`}
-      action={<span className="chip">Drag to move · tap to open</span>}>
+      action={<span className="row"><span className="chip">Drag to move · edge to resize · tap to open</span>
+        <button className="btn small" onClick={onAdd}>+ Block</button></span>}>
+      {blocks.length === 0 && <Empty icon="🌤️" text="Your day is a blank sky — blocks you plan will land here." />}
       <div className="timeline-scroll">
         <div className="timeline" ref={ref}>
           {Array.from({ length: 9 }, (_, i) => AXIS_START + i * 120).map((m) => (
@@ -156,10 +164,12 @@ function Timeline({ nowMins, onEdit }: { nowMins: number; onEdit: (b: Block) => 
             <div key={b.id} className={`tl-block ${dragId === b.id ? 'dragging' : ''}`}
               style={{ left: `${pct(b.start)}%`, width: `calc(${pct(b.end) - pct(b.start)}% - 4px)`, background: b.color }}
               tabIndex={0} role="button"
-              aria-label={`${b.title}, ${fmtTime(b.start)} to ${fmtTime(b.end)}. Arrow keys move, Enter edits.`}
+              aria-label={`${b.title}, ${fmtTime(b.start)} to ${fmtTime(b.end)}. Arrow keys move, Shift plus arrows resize, Enter edits.`}
               onKeyDown={(e) => {
-                if (e.key === 'ArrowLeft') { e.preventDefault(); moveBlock(b.id, b.start - 15); }
-                if (e.key === 'ArrowRight') { e.preventDefault(); moveBlock(b.id, b.start + 15); }
+                if (e.key === 'ArrowLeft' && e.shiftKey) { e.preventDefault(); resizeBlock(b.id, b.end - 15); }
+                else if (e.key === 'ArrowRight' && e.shiftKey) { e.preventDefault(); resizeBlock(b.id, b.end + 15); }
+                else if (e.key === 'ArrowLeft') { e.preventDefault(); moveBlock(b.id, b.start - 15); }
+                else if (e.key === 'ArrowRight') { e.preventDefault(); moveBlock(b.id, b.start + 15); }
                 if (e.key === 'Enter') onEdit(b);
               }}
               onPointerDown={(e) => {
@@ -183,11 +193,24 @@ function Timeline({ nowMins, onEdit }: { nowMins: number; onEdit: (b: Block) => 
               }}>
               <div className="t">{nowMins >= b.start && nowMins < b.end ? '● ' : ''}{b.title}</div>
               <div className="s">{fmtTime(b.start)}–{fmtTime(b.end)}{b.subtasks.length ? ` · ${b.subtasks.filter((s) => s.done).length}/${b.subtasks.length}` : ''}</div>
+              <span className="tl-resize" aria-hidden
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  (e.target as HTMLElement).setPointerCapture(e.pointerId);
+                  resizeDrag.current = { id: b.id, startX: e.clientX, origEnd: b.end };
+                }}
+                onPointerMove={(e) => {
+                  const d = resizeDrag.current;
+                  if (!d || d.id !== b.id || !ref.current) return;
+                  const minsPerPx = (AXIS_END - AXIS_START) / ref.current.offsetWidth;
+                  resizeBlock(b.id, d.origEnd + (e.clientX - d.startX) * minsPerPx);
+                }}
+                onPointerUp={(e) => { e.stopPropagation(); resizeDrag.current = null; }} />
             </div>
           ))}
         </div>
       </div>
-      <div className="load-bars" aria-hidden>
+      <div className="load-bars" role="img" aria-label={`Hourly load: ${blocks.length} blocks, ${fmtDuration(planned)} planned`}>
         {Array.from({ length: 24 }, (_, h) => {
           const load = blocks.reduce((a, b) => a + clamp(Math.min(b.end, (h + 1) * 60) - Math.max(b.start, h * 60), 0, 60), 0);
           return <div key={h} className={`lb ${load ? 'filled' : ''} ${h === Math.floor(nowMins / 60) ? 'current' : ''}`}
@@ -197,7 +220,7 @@ function Timeline({ nowMins, onEdit }: { nowMins: number; onEdit: (b: Block) => 
       <div className="row wrap" style={{ marginTop: 14 }}>
         <span className="chip">🌤️ Free time · {fmtDuration(Math.max(0, freeMins))}</span>
         <span className="chip">✅ Done so far · {fmtDuration(doneMins)}</span>
-        <span className="chip">🧱 Longest block · {fmtDuration(Math.max(...blocks.map((b) => b.end - b.start)))}</span>
+        <span className="chip">🧱 Longest block · {fmtDuration(blocks.length ? Math.max(...blocks.map((b) => b.end - b.start)) : 0)}</span>
       </div>
     </Card>
   );
@@ -205,10 +228,10 @@ function Timeline({ nowMins, onEdit }: { nowMins: number; onEdit: (b: Block) => 
 const pad2 = (n: number) => String(n).padStart(2, '0');
 
 function BlockEditor({ block, onClose }: { block: Block; onClose: () => void }) {
-  const { state, update, toast } = useDayline();
+  const { state, update, toast } = useDincharya();
   const live = state.blocks.find((b) => b.id === block.id) ?? block;
   const colors = ['#6c6ce5', '#43b581', '#e56ca0', '#f2b84b', '#4aa3df', '#f28c5a', '#9b6ce5', '#e5484d'];
-  const set = (fn: (b: Block) => void) => update((d) => { const b = d.blocks.find((x) => x.id === block.id); if (b) fn(b); });
+  const set = (fn: (b: Block) => void) => update((d) => { const b = d.blocks.find((x) => x.id === block.id); if (b) { fn(b); touch(b); } });
   return (
     <Modal title="Edit block" onClose={onClose}>
       <div className="field"><label>Title</label>
@@ -233,17 +256,23 @@ function BlockEditor({ block, onClose }: { block: Block; onClose: () => void }) 
               onClick={() => set((b) => { b.mode = m; })}>{m === 'focus' ? '🎯 Focus' : 'Normal'}</button>
           ))}
         </div></div>
-      {live.subtasks.length > 0 && (
-        <div className="field"><label>Subtasks</label>
-          {live.subtasks.map((s) => (
-            <CheckRow key={s.id} done={s.done} onToggle={() => set((b) => {
-              const t = b.subtasks.find((x) => x.id === s.id); if (t) t.done = !t.done;
-            })}>{s.text}</CheckRow>
-          ))}</div>
-      )}
+      <div className="field"><label>Subtasks</label>
+        {live.subtasks.filter((s) => !s.deletedAt).map((s) => (
+          <div key={s.id} className="row">
+            <span style={{ flex: 1 }}>
+              <CheckRow done={s.done} onToggle={() => set((b) => {
+                const t = b.subtasks.find((x) => x.id === s.id); if (t) { t.done = !t.done; touch(t); }
+              })}>{s.text}</CheckRow>
+            </span>
+            <button className="icon-btn" aria-label={`Delete subtask ${s.text}`}
+              onClick={() => set((b) => { const t = b.subtasks.find((x) => x.id === s.id); if (t) { t.deletedAt = new Date().toISOString(); touch(t); } })}>✕</button>
+          </div>
+        ))}
+        <SubtaskAdder onAdd={(text) => set((b) => { b.subtasks.push(stamp({ id: uid(), text, done: false })); })} />
+      </div>
       <div className="row" style={{ marginTop: 16 }}>
         <button className="btn ghost" onClick={() => {
-          update((d) => { d.blocks = d.blocks.filter((b) => b.id !== block.id); });
+          update((d) => { const b = d.blocks.find((x) => x.id === block.id); if (b) { b.deletedAt = new Date().toISOString(); touch(b); } });
           toast('Block removed'); onClose();
         }}>Delete</button>
         <span className="spacer" />
@@ -253,49 +282,120 @@ function BlockEditor({ block, onClose }: { block: Block; onClose: () => void }) 
   );
 }
 
+function SubtaskAdder({ onAdd }: { onAdd: (text: string) => void }) {
+  const [text, setText] = useState('');
+  return (
+    <form className="row" style={{ marginTop: 6 }} onSubmit={(e) => {
+      e.preventDefault(); if (!text.trim()) return; onAdd(text.trim()); setText('');
+    }}>
+      <label className="sr-only" htmlFor="subtask-input">New subtask</label>
+      <input id="subtask-input" className="text-input" placeholder="Add a subtask…" value={text}
+        onChange={(e) => setText(e.target.value)} />
+      <button className="btn small ghost" type="submit">Add</button>
+    </form>
+  );
+}
+
+function AddBlockModal({ onClose, onCreated }: { onClose: () => void; onCreated: (b: Block) => void }) {
+  const { state, update, toast } = useDincharya();
+  const [title, setTitle] = useState('');
+  const [start, setStart] = useState('09:00');
+  const [end, setEnd] = useState('10:00');
+  const [color, setColor] = useState('#6c6ce5');
+  const [mode, setMode] = useState<'normal' | 'focus'>('normal');
+  const colors = ['#6c6ce5', '#43b581', '#e56ca0', '#f2b84b', '#4aa3df', '#f28c5a', '#9b6ce5', '#e5484d'];
+  return (
+    <Modal title="Add a block" onClose={onClose}>
+      <form onSubmit={(e) => {
+        e.preventDefault();
+        const s = parseTime(start); const en = Math.max(s + 15, parseTime(end));
+        const clash = live(state.blocks).some((b) => b.date === state.date && s < b.end && en > b.start);
+        if (clash) { toast('That overlaps an existing block — pick another time'); return; }
+        const block = stamp({ id: uid(), date: state.date, title: title.trim() || 'New block', start: s, end: en, color, mode, subtasks: [] });
+        update((d) => { d.blocks.push(block); });
+        toast('Block added 🗓️'); onCreated(block);
+      }}>
+        <div className="field"><label htmlFor="ab-title">Title</label>
+          <input id="ab-title" className="text-input" autoFocus value={title} placeholder="e.g. Deep work"
+            onChange={(e) => setTitle(e.target.value)} /></div>
+        <div className="row">
+          <div className="field" style={{ flex: 1 }}><label htmlFor="ab-start">Start</label>
+            <input id="ab-start" type="time" step={900} className="text-input" value={start} onChange={(e) => setStart(e.target.value)} /></div>
+          <div className="field" style={{ flex: 1 }}><label htmlFor="ab-end">End</label>
+            <input id="ab-end" type="time" step={900} className="text-input" value={end} onChange={(e) => setEnd(e.target.value)} /></div>
+        </div>
+        <div className="field"><label>Colour</label>
+          <div className="swatch-row">{colors.map((c) => (
+            <button type="button" key={c} className={`swatch ${color === c ? 'active' : ''}`} style={{ background: c }}
+              aria-label={`Colour ${c}`} onClick={() => setColor(c)} />
+          ))}</div></div>
+        <div className="field"><label>Mode</label>
+          <div className="row">{(['normal', 'focus'] as const).map((m) => (
+            <button type="button" key={m} className={`cat-chip ${mode === m ? 'active' : ''}`}
+              onClick={() => setMode(m)}>{m === 'focus' ? '🎯 Focus' : 'Normal'}</button>
+          ))}</div></div>
+        <div className="row" style={{ marginTop: 14 }}>
+          <button className="btn" type="submit">Add block</button>
+          <button className="btn ghost" type="button" onClick={onClose}>Cancel</button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
 function FocusTimer() {
-  const { state, update, toast } = useDayline();
-  const [preset, setPreset] = useState(25);
-  const [left, setLeft] = useState(25 * 60);
-  const [running, setRunning] = useState(false);
-  const todaySessions = state.focusSessions.filter((s) => s.date === todayIso()).length;
+  const { state, update } = useDincharya();
+  const timer = state.focusTimer ?? defaultTimer();
+  const [, setTick] = useState(0);
+  const running = timer.endsAt !== null;
+  const left = timerRemainingSec(timer, Date.now());
+  const todaySessions = state.focusSessions.filter((s) => s.date === state.date && !s.deletedAt).length;
 
   useEffect(() => {
     if (!running) return;
-    const t = setInterval(() => setLeft((l) => Math.max(0, l - 1)), 1000);
+    const t = setInterval(() => setTick((x) => x + 1), 500);
     return () => clearInterval(t);
   }, [running]);
 
-  useEffect(() => {
-    if (left === 0 && running) {
-      setRunning(false);
-      update((d) => { d.focusSessions.push({ id: uid(), date: todayIso(), minutes: preset, flower: Math.floor(Math.random() * 5) }); });
-      toast('Session complete — a flower grew in your garden 🌸');
-      setLeft(preset * 60);
-    }
-  }, [left, running, preset, update, toast]);
+  const setTimer = (fn: (t: typeof timer) => typeof timer) =>
+    update((d) => { d.focusTimer = fn(d.focusTimer ?? defaultTimer()); });
 
   return (
     <Card icon="🎯" iconColor="#6c6ce5" title="Focus timer" sub={`${todaySessions} session${todaySessions === 1 ? '' : 's'} today · each grows a flower`}>
-      <div className="timer-face">{pad2(Math.floor(left / 60))}:{pad2(left % 60)}</div>
+      <div className="timer-face" role="timer" aria-label={`${Math.floor(left / 60)} minutes ${left % 60} seconds remaining`}>
+        {pad2(Math.floor(left / 60))}:{pad2(left % 60)}
+      </div>
       <div className="row" style={{ justifyContent: 'center', margin: '10px 0 14px' }}>
         {[5, 15, 25, 50].map((m) => (
-          <button key={m} className={`cat-chip ${preset === m ? 'active' : ''}`}
-            onClick={() => { setPreset(m); setLeft(m * 60); setRunning(false); }}>{m}m</button>
+          <button key={m} className={`cat-chip ${timer.presetMinutes === m ? 'active' : ''}`}
+            aria-pressed={timer.presetMinutes === m}
+            onClick={() => setTimer(() => ({ presetMinutes: m, endsAt: null, remainingSec: m * 60 }))}>{m}m</button>
         ))}
       </div>
       <div className="row" style={{ justifyContent: 'center' }}>
-        <button className="btn" onClick={() => setRunning((r) => !r)}>{running ? '⏸ Pause' : '▶ Start'}</button>
-        <button className="btn ghost" onClick={() => { setRunning(false); setLeft(preset * 60); }}>Reset</button>
+        <button className="btn" onClick={() => {
+          if (running) setTimer((t) => ({ ...t, endsAt: null, remainingSec: timerRemainingSec(t, Date.now()) }));
+          else {
+            try {
+              if ('Notification' in window && Notification.permission === 'default') void Notification.requestPermission();
+            } catch { /* best-effort */ }
+            setTimer((t) => ({ ...t, endsAt: Date.now() + timerRemainingSec(t, Date.now()) * 1000 }));
+          }
+        }}>{running ? '⏸ Pause' : '▶ Start'}</button>
+        <button className="btn ghost" onClick={() => setTimer((t) => ({ presetMinutes: t.presetMinutes, endsAt: null, remainingSec: t.presetMinutes * 60 }))}>Reset</button>
       </div>
+      <p className="muted small" style={{ textAlign: 'center', marginTop: 10 }}>
+        Keeps running across tabs and reloads.
+      </p>
     </Card>
   );
 }
 
 export default function Today() {
-  const { state, update, toast, now } = useDayline();
+  const { state, update, toast, celebrate, now } = useDincharya();
   const [editing, setEditing] = useState<Block | null>(null);
   const [closing, setClosing] = useState(false);
+  const [adding, setAdding] = useState(false);
   const [newTask, setNewTask] = useState('');
   const [noteDraft, setNoteDraft] = useState('');
 
@@ -304,24 +404,26 @@ export default function Today() {
     ? 'night'
     : state.skyMode === 'auto' ? skyPhaseForHour(hour) : state.skyMode;
   const nowMins = hour * 60 + now.getMinutes();
-  const blocks = [...state.blocks].sort((a, b) => a.start - b.start);
+  const blocks = live(state.blocks).filter((b) => b.date === state.date).sort((a, b) => a.start - b.start);
+  const tomorrowBlocks = live(state.blocks).filter((b) => b.date > state.date).sort((a, b) => a.date.localeCompare(b.date) || a.start - b.start);
   const remaining = blocks.filter((b) => b.end > nowMins).length;
-  const habitsDone = state.habits.filter((h) => h.done).length;
-  const glasses = Math.round(state.waterMl / 250);
+  const habitsDone = live(state.habits).filter((h) => habitDoneOn(state, h.id, state.date)).length;
+  const health = todayHealth(state);
+  const glasses = Math.round(health.waterMl / 250);
   const goalGlasses = Math.round(state.waterGoalMl / 250);
-  const book = state.books.find((b) => b.status === 'reading') ?? state.books[0];
-  const nextTrip = [...state.trips].sort((a, b) => a.startDate.localeCompare(b.startDate))[0];
-  const tasksDone = state.tasks.filter((t) => t.done).length;
+  const book = live(state.books).find((b) => b.status === 'reading' && !b.archived);
+  const nextTrip = live(state.trips).filter((t) => daysUntil(t.startDate) >= 0).sort((a, b) => a.startDate.localeCompare(b.startDate))[0];
+  const tasks = live(state.tasks).filter((t) => t.date === state.date);
+  const tasksDone = tasks.filter((t) => t.done).length;
+  const spent = spentOn(state, state.date);
+  const dayNote = state.dayNotes.find((n) => n.date === state.date && !n.deletedAt);
+  const notesToday = live(state.notesLog).filter((n) => n.date === state.date);
   const upcoming = blocks.filter((b) => b.end > nowMins).slice(0, 3);
   const dateLabel = now.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }).toUpperCase();
 
-  const logPages = () => {
-    update((d) => {
-      const b = d.books.find((x) => x.id === book.id)!;
-      b.pagesRead = Math.min(b.pages, b.pagesRead + 10);
-      const today = d.readingLog.find((r) => r.date === todayIso());
-      if (today) today.pages += 10; else d.readingLog.push({ date: todayIso(), pages: 10 });
-    });
+  const doLogPages = () => {
+    if (!book) return;
+    update((d) => { logPages(d, book.id, 10); });
     toast('+10 pages logged 📖');
   };
 
@@ -339,7 +441,7 @@ export default function Today() {
       <div className={`hero ${phase === 'night' ? 'night' : ''}`}>
         <HeroScene phase={phase} />
         <div className="hero-content">
-          <span className="live-badge"><span className="live-dot" /> LIVE · {dateLabel} · {fmtTime(nowMins)} · 14° clear</span>
+          <span className="live-badge"><span className="live-dot" /> LIVE · {dateLabel} · {fmtTime(nowMins)}</span>
           <h1>{greetingForHour(hour)}, <em>{state.name}.</em></h1>
           <p className="sub">{remaining} block{remaining === 1 ? '' : 's'} still ahead. The dial shows where each one sits.</p>
           <div className="sky-switch" role="group" aria-label="Sky time of day">
@@ -351,70 +453,79 @@ export default function Today() {
           </div>
           <div className="hero-stats">
             <div className="hero-stat"><div className="v">{remaining}</div><div className="k">Left</div></div>
-            <div className="hero-stat"><div className="v">{state.focusSessions.filter((s) => s.date === todayIso()).length}</div><div className="k">Focus</div></div>
+            <div className="hero-stat"><div className="v">{state.focusSessions.filter((s) => s.date === state.date && !s.deletedAt).length}</div><div className="k">Focus</div></div>
             <div className="hero-stat"><div className="v">{habitsDone}/{state.habits.length}</div><div className="k">Habits</div></div>
             <button className="btn" style={{ alignSelf: 'center' }} onClick={() => setClosing(true)}>Close the day 🌙</button>
           </div>
         </div>
-        <DayDial blocks={state.blocks} nowMins={nowMins} />
+        <DayDial blocks={blocks} nowMins={nowMins} />
       </div>
 
       <div className="grid grid-5" style={{ marginTop: 18 }}>
+        {state.modules.includes('water') && (
         <div className="stat-card tint-blue">
           <span className="icon-chip" style={{ background: '#2e7fd9' }}>💧</span>
           <button className="icon-btn stat-action" aria-label="Add a glass of water"
-            onClick={() => { update((d) => { d.waterMl = Math.min(d.waterGoalMl, d.waterMl + 250); }); toast('Ticked! One glass down 💧'); }}>+</button>
+            onClick={() => { update((d) => { addWater(d, 250); }); toast('Ticked! One glass down 💧'); }}>+</button>
           <div className="big-num">{glasses} / {goalGlasses}</div>
           <div className="caption">glasses of water</div>
-          <Bar value={state.waterMl / state.waterGoalMl} color="#2e7fd9" />
+          <Bar value={health.waterMl / state.waterGoalMl} color="#2e7fd9" />
         </div>
+        )}
+        {state.modules.includes('steps') && (
         <div className="stat-card tint-green">
           <span className="icon-chip" style={{ background: '#43b581' }}>👣</span>
-          <div className="big-num">{state.steps.toLocaleString()}</div>
-          <div className="caption">{Math.max(0, state.stepsGoal - state.steps).toLocaleString()} to your {state.stepsGoal.toLocaleString()} goal</div>
-          <Bar value={state.steps / state.stepsGoal} color="#43b581" />
+          <div className="big-num">{health.steps.toLocaleString()}</div>
+          <div className="caption">{Math.max(0, state.stepsGoal - health.steps).toLocaleString()} to your {state.stepsGoal.toLocaleString()} goal</div>
+          <Bar value={health.steps / state.stepsGoal} color="#43b581" />
         </div>
+        )}
+        {state.modules.includes('reading') && (
         <div className="stat-card tint-purple">
           <span className="icon-chip" style={{ background: '#9b6ce5' }}>📖</span>
-          <button className="btn small stat-action" onClick={logPages}>+10 pages</button>
-          <div className="big-num">{Math.round((book.pagesRead / book.pages) * 100)}%</div>
-          <div className="caption">{book.title} · p.{book.pagesRead}/{book.pages}</div>
-          <Bar value={book.pagesRead / book.pages} color="#9b6ce5" />
+          <button className="btn small stat-action" onClick={doLogPages}>+10 pages</button>
+          <div className="big-num">{book ? Math.round((book.pagesRead / book.pages) * 100) : 0}%</div>
+          <div className="caption">{book ? `${book.title} · p.${book.pagesRead}/${book.pages}` : 'No book yet — add one in Library'}</div>
+          <Bar value={book ? book.pagesRead / book.pages : 0} color="#9b6ce5" />
         </div>
+        )}
+        {state.modules.includes('budget') && (
         <div className="stat-card tint-amber">
           <span className="icon-chip" style={{ background: '#e5a13c' }}>👛</span>
-          <div className="big-num">{money(state.dailyBudget - state.spentToday)}</div>
-          <div className="caption">of {money(state.dailyBudget)} left today</div>
-          <Bar value={1 - state.spentToday / state.dailyBudget} color="#e5a13c" />
+          <div className="big-num">{money(state.dailyBudget - spent, state.currency)}</div>
+          <div className="caption">of {money(state.dailyBudget, state.currency)} left today</div>
+          <Bar value={state.dailyBudget ? 1 - spent / state.dailyBudget : 0} color="#e5a13c" />
         </div>
+        )}
         <div className="stat-card tint-rose">
           <span className="icon-chip" style={{ background: '#e56ca0' }}>✈️</span>
-          <div className="big-num">{daysUntil(nextTrip.startDate)}d</div>
-          <div className="caption">to {nextTrip.destination} · {fmtDateShort(nextTrip.startDate)}</div>
+          <div className="big-num">{nextTrip ? `${daysUntil(nextTrip.startDate)}d` : '—'}</div>
+          <div className="caption">{nextTrip ? `to ${nextTrip.destination} · ${fmtDateShort(nextTrip.startDate)}` : 'No trip planned yet'}</div>
           <Bar value={0.72} color="#e56ca0" />
         </div>
       </div>
 
       <div style={{ marginTop: 18 }}>
-        <Timeline nowMins={nowMins} onEdit={setEditing} />
+        <Timeline nowMins={nowMins} onEdit={setEditing} onAdd={() => setAdding(true)} />
       </div>
 
       <div className="grid grid-3" style={{ marginTop: 18 }}>
         <Card icon="✔️" iconColor="#43b581" title="Today's list"
-          action={<Ring value={state.tasks.length ? tasksDone / state.tasks.length : 0} size={54} stroke={6} />}>
-          {state.tasks.map((t) => (
+          action={<Ring value={tasks.length ? tasksDone / tasks.length : 0} size={54} stroke={6} />}>
+          {tasks.length === 0 && <Empty icon="🌤️" text="Nothing on today's list yet. Add one small thing." />}
+          {tasks.map((t) => (
             <CheckRow key={t.id} done={t.done}
-              onToggle={() => update((d) => { const x = d.tasks.find((y) => y.id === t.id)!; x.done = !x.done; })}>
+              onToggle={() => update((d) => { const x = d.tasks.find((y) => y.id === t.id)!; x.done = !x.done; touch(x); })}>
               {t.text}
             </CheckRow>
           ))}
           <form className="row" style={{ marginTop: 10 }} onSubmit={(e) => {
             e.preventDefault();
             if (!newTask.trim()) return;
-            update((d) => { d.tasks.push({ id: uid(), text: newTask.trim(), done: false }); });
+            update((d) => { d.tasks.push(stamp({ id: uid(), date: d.date, text: newTask.trim(), done: false })); });
             setNewTask('');
           }}>
-            <input className="text-input" placeholder="Add a task…" value={newTask} onChange={(e) => setNewTask(e.target.value)} />
+            <input className="text-input" aria-label="New task" placeholder="Add a task…" value={newTask} onChange={(e) => setNewTask(e.target.value)} />
             <button className="btn small" type="submit">Add</button>
           </form>
         </Card>
@@ -423,18 +534,22 @@ export default function Today() {
 
         <div className="grid" style={{ gap: 18, alignContent: 'start' }}>
           <Card icon="📝" iconColor="#f2b84b" title="Day notes">
-            <textarea className="text-input" rows={3} value={state.dayNote}
-              onChange={(e) => update((d) => { d.dayNote = e.target.value; })} />
+            <textarea className="text-input" aria-label="Day note" rows={3} value={dayNote?.text ?? ''} placeholder="A note for today…"
+              onChange={(e) => update((d) => {
+                const n = d.dayNotes.find((x) => x.date === d.date);
+                if (n) { n.text = e.target.value; touch(n); }
+                else d.dayNotes.push(stamp({ id: uid(), date: d.date, text: e.target.value }));
+              })} />
             <form className="row" style={{ marginTop: 10 }} onSubmit={(e) => {
               e.preventDefault();
               if (!noteDraft.trim()) return;
-              update((d) => { d.notesLog.unshift({ id: uid(), time: fmtTime(nowMins), text: noteDraft.trim() }); });
+              update((d) => { d.notesLog.unshift(stamp({ id: uid(), date: d.date, time: fmtTime(nowMins), text: noteDraft.trim() })); });
               setNoteDraft('');
             }}>
-              <input className="text-input" placeholder="Quick note…" value={noteDraft} onChange={(e) => setNoteDraft(e.target.value)} />
+              <input className="text-input" aria-label="Quick note" placeholder="Quick note…" value={noteDraft} onChange={(e) => setNoteDraft(e.target.value)} />
               <button className="btn small ghost" type="submit">Log</button>
             </form>
-            {state.notesLog.slice(0, 3).map((n) => (
+            {notesToday.slice(0, 3).map((n) => (
               <p key={n.id} className="small muted" style={{ marginTop: 8 }}>
                 <span style={{ fontFamily: 'var(--font-mono)' }}>{n.time}</span> · {n.text}
               </p>
@@ -450,26 +565,29 @@ export default function Today() {
               </div>
             ))}
             <p className="small muted" style={{ marginTop: 10 }}>
-              Tomorrow: Morning pages · Gym · Deep work — a gentle start.
+              {tomorrowBlocks.length
+                ? `Tomorrow: ${tomorrowBlocks.slice(0, 3).map((b) => b.title).join(' · ')}`
+                : 'Tomorrow is a blank sky so far.'}
             </p>
           </Card>
         </div>
       </div>
 
+      {adding && <AddBlockModal onClose={() => setAdding(false)} onCreated={() => setAdding(false)} />}
       {editing && <BlockEditor block={editing} onClose={() => setEditing(null)} />}
       {closing && (
         <Modal title="Close the day 🌙" onClose={() => setClosing(false)}>
           <p className="muted" style={{ marginBottom: 14 }}>Here's how today went, {state.name}.</p>
           <div className="stat-tiles" style={{ marginTop: 0 }}>
-            <div className="stat-tile"><div className="v">{tasksDone}/{state.tasks.length}</div><div className="k">tasks done</div></div>
+            <div className="stat-tile"><div className="v">{tasksDone}/{tasks.length}</div><div className="k">tasks done</div></div>
             <div className="stat-tile"><div className="v">{glasses}/{goalGlasses}</div><div className="k">glasses</div></div>
-            <div className="stat-tile"><div className="v">{state.steps.toLocaleString()}</div><div className="k">steps</div></div>
-            <div className="stat-tile"><div className="v">{money(state.spentToday)}</div><div className="k">spent</div></div>
-            <div className="stat-tile"><div className="v">{state.readingLog.find((r) => r.date === todayIso())?.pages ?? 0}</div><div className="k">pages read</div></div>
+            <div className="stat-tile"><div className="v">{health.steps.toLocaleString()}</div><div className="k">steps</div></div>
+            <div className="stat-tile"><div className="v">{money(spent, state.currency)}</div><div className="k">spent</div></div>
+            <div className="stat-tile"><div className="v">{state.readingLog.find((r) => r.date === state.date)?.pages ?? 0}</div><div className="k">pages read</div></div>
             <div className="stat-tile"><div className="v">{habitsDone}/{state.habits.length}</div><div className="k">habits</div></div>
           </div>
           <p style={{ margin: '16px 0' }}>Write one line in your journal before bed — future you will thank you.</p>
-          <button className="btn" onClick={() => { setClosing(false); toast('Day closed. Sleep well 🌙'); }}>Good night</button>
+          <button className="btn" onClick={() => { setClosing(false); celebrate(); toast('Day closed. Sleep well 🌙'); }}>Good night</button>
         </Modal>
       )}
     </div>

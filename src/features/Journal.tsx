@@ -1,7 +1,9 @@
 import { useMemo, useState } from 'react';
-import { useDayline } from '../lib/store';
-import { Card, Eyebrow } from '../components/ui';
-import { addDays, fmtDate, fmtDateShort, iso, seeded, todayIso, uid } from '../lib/time';
+import { useDincharya } from '../lib/store';
+import { Card, Empty, Eyebrow } from '../components/ui';
+import { live, stamp, touch } from '../lib/domain';
+import { addDays, fmtDate, fmtDateShort, iso, nowIso, seeded, todayIso, uid } from '../lib/time';
+import type { JournalEntry } from '../lib/types';
 
 const MOODS = [
   { value: 1, face: '😖', label: 'Rough', color: '#5b6abf' },
@@ -13,18 +15,31 @@ const MOODS = [
 
 const FLOWERS = ['🌸', '🌼', '🌷', '🌻', '🪻'];
 
-function YearInPixels({ selected, onSelect }: { selected: string; onSelect: (d: string) => void }) {
-  const { state } = useDayline();
-  const byDate = new Map(state.journal.map((j) => [j.date, j]));
-  const year = new Date().getFullYear();
+function YearInPixels({ selected, onSelect, year, onYearChange }: {
+  selected: string; onSelect: (d: string) => void;
+  year: number; onYearChange: (year: number) => void;
+}) {
+  const { state } = useDincharya();
+  const byDate = new Map(live(state.journal).map((j) => [j.date, j]));
+  const currentYear = new Date().getFullYear();
   const jan1 = new Date(year, 0, 1);
   const start = addDays(jan1, -((jan1.getDay() + 6) % 7));
   const cells = Array.from({ length: 53 * 7 }, (_, i) => addDays(start, i))
     .filter((d) => d.getFullYear() === year || d < jan1);
-  const counts = MOODS.map((m) => state.journal.filter((j) => j.mood === m.value).length);
+  const counts = MOODS.map((m) => live(state.journal).filter((j) => j.mood === m.value && j.date.startsWith(String(year))).length);
 
   return (
-    <Card icon="🎨" iconColor="#e56ca0" title="Year in pixels" sub="One cell per day, coloured by mood — click a day to open it">
+    <Card icon="🎨" iconColor="#e56ca0" title="Year in pixels" sub="One cell per day, coloured by mood — click a day to open it"
+      action={(
+        <div className="row" style={{ gap: 6 }}>
+          <button className="btn small ghost" aria-label="Previous year"
+            onClick={() => onYearChange(year - 1)}>‹</button>
+          <strong aria-live="polite">{year}</strong>
+          <button className="btn small ghost" aria-label="Next year"
+            disabled={year >= currentYear}
+            onClick={() => onYearChange(Math.min(currentYear, year + 1))}>›</button>
+        </div>
+      )}>
       <div className="pixels" role="grid" aria-label="Year in pixels mood grid">
         {cells.map((d) => {
           const di = iso(d);
@@ -53,16 +68,16 @@ function YearInPixels({ selected, onSelect }: { selected: string; onSelect: (d: 
 }
 
 function FocusGarden() {
-  const { state, update, toast } = useDayline();
+  const { state, update, toast } = useDincharya();
   const days = Array.from({ length: 7 }, (_, i) => addDays(new Date(), i - 6));
-  const perDay = days.map((d) => state.focusSessions.filter((s) => s.date === iso(d)));
-  const total = state.focusSessions.length;
+  const perDay = days.map((d) => live(state.focusSessions).filter((s) => s.date === iso(d)));
+  const total = live(state.focusSessions).length;
   return (
     <Card icon="🌷" iconColor="#43b581" title="Focus garden"
       sub="Every finished focus session grows a flower"
       action={
         <button className="btn small" onClick={() => {
-          update((d) => { d.focusSessions.push({ id: uid(), date: todayIso(), minutes: 25, flower: Math.floor(Math.random() * 5) }); });
+          update((d) => { d.focusSessions.push(stamp({ id: uid(), date: d.date, minutes: 25, flower: Math.floor(Math.random() * 5) })); });
           toast('A new flower! 🌸');
         }}>Plant a seed 🌱</button>
       }>
@@ -109,25 +124,42 @@ function FocusGarden() {
 }
 
 export default function Journal() {
-  const { state, update, toast } = useDayline();
+  const { state, update, toast } = useDincharya();
   const [selected, setSelected] = useState(todayIso());
+  const [year, setYear] = useState(new Date().getFullYear());
   const [query, setQuery] = useState('');
-  const entry = state.journal.find((j) => j.date === selected);
+  const entry = live(state.journal).find((j) => j.date === selected);
+
+  // Selecting a day (pixels or search) also brings its year into view.
+  const selectDay = (date: string) => {
+    setSelected(date);
+    setYear(Number(date.slice(0, 4)));
+  };
+
+  const deleteEntry = (target: JournalEntry) => {
+    if (!window.confirm(`Delete the journal entry for ${fmtDate(target.date)}? Its mood, gratitude and reflection will be removed.`)) return;
+    update((d) => {
+      const x = d.journal.find((j) => j.id === target.id);
+      if (x) { x.deletedAt = nowIso(); touch(x); }
+    });
+    toast(`Entry for ${fmtDateShort(target.date)} deleted`);
+  };
 
   const setEntry = (fn: (e: { mood: 1 | 2 | 3 | 4 | 5; text: string; gratitude: string }) => void) => {
     update((d) => {
-      let e = d.journal.find((j) => j.date === selected);
+      let e = d.journal.find((j) => j.date === selected && !j.deletedAt);
       if (!e) {
-        e = { date: selected, mood: 3, text: '', gratitude: '' };
+        e = stamp({ id: uid(), date: selected, mood: 3 as const, text: '', gratitude: '' });
         d.journal.push(e);
       }
       fn(e);
+      touch(e);
     });
   };
 
   const results = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return [...state.journal]
+    return [...live(state.journal)]
       .filter((j) => j.text || j.gratitude)
       .filter((j) => !q || j.text.toLowerCase().includes(q) || j.gratitude.toLowerCase().includes(q))
       .sort((a, b) => b.date.localeCompare(a.date))
@@ -138,14 +170,14 @@ export default function Journal() {
     <div>
       <Eyebrow>Journal</Eyebrow>
       <h2 className="page-title">A year in <em>colour</em></h2>
-      <YearInPixels selected={selected} onSelect={setSelected} />
+      <YearInPixels selected={selected} onSelect={selectDay} year={year} onYearChange={setYear} />
 
       <div className="grid grid-2" style={{ marginTop: 18 }}>
         <Card icon="✍️" iconColor="#f2b84b"
           title={selected === todayIso() ? "Today's entry" : fmtDate(selected)}
           sub="Mood, gratitude, and one honest paragraph">
-          <div className="field"><label>How was it?</label>
-            <div className="mood-picker" role="radiogroup" aria-label="Mood">
+          <div className="field"><label id="journal-mood-label">How was it?</label>
+            <div className="mood-picker" role="radiogroup" aria-labelledby="journal-mood-label">
               {MOODS.map((m) => (
                 <button key={m.value} role="radio" aria-checked={entry?.mood === m.value}
                   aria-label={m.label} title={m.label}
@@ -157,17 +189,26 @@ export default function Journal() {
               ))}
             </div>
           </div>
-          <div className="field"><label>Gratitude</label>
-            <input className="text-input" placeholder="One thing you're grateful for…"
+          <div className="field"><label htmlFor="journal-gratitude">Gratitude</label>
+            <input id="journal-gratitude" className="text-input" placeholder="One thing you're grateful for…"
               value={entry?.gratitude ?? ''}
               onChange={(e) => setEntry((en) => { en.gratitude = e.target.value; })} />
           </div>
-          <div className="field"><label>Reflection</label>
-            <textarea className="text-input" rows={5} placeholder="Dear diary…"
+          <div className="field"><label htmlFor="journal-reflection">Reflection</label>
+            <textarea id="journal-reflection" className="text-input" rows={5} placeholder="Dear diary…"
               value={entry?.text ?? ''}
               onChange={(e) => setEntry((en) => { en.text = e.target.value; })} />
           </div>
-          <button className="btn" onClick={() => toast('Entry saved ✍️')}>Save entry</button>
+          <div className="row wrap">
+            <button className="btn" onClick={() => toast('Entry saved ✍️')}>Save entry</button>
+            {entry && (
+              <>
+                <span className="spacer" />
+                <button className="btn ghost" aria-label={`Delete journal entry for ${fmtDate(selected)}`}
+                  onClick={() => deleteEntry(entry)}>🗑️ Delete entry</button>
+              </>
+            )}
+          </div>
         </Card>
 
         <div className="grid" style={{ gap: 18, alignContent: 'start' }}>
@@ -176,16 +217,21 @@ export default function Journal() {
             <input className="text-input" placeholder="Search entries…" value={query}
               onChange={(e) => setQuery(e.target.value)} aria-label="Search journal entries" />
             <div style={{ marginTop: 12 }}>
-              {results.length === 0 && <p className="muted small">No entries match.</p>}
+              {results.length === 0 && <Empty icon="✍️" text="No entries yet. Today's paragraph is waiting." />}
               {results.map((j) => (
-                <button key={j.date} className="check-row" style={{ width: '100%', background: 'none', border: 'none', textAlign: 'left', font: 'inherit', color: 'inherit' }}
-                  onClick={() => setSelected(j.date)}>
-                  <span className="dot" style={{ background: MOODS[j.mood - 1].color, width: 12, height: 12, borderRadius: 4 }} />
-                  <span className="check-text">
-                    <strong>{fmtDateShort(j.date)}</strong>
-                    <span className="muted"> · {j.text || j.gratitude}</span>
-                  </span>
-                </button>
+                <div key={j.id} className="row">
+                  <button className="check-row" style={{ flex: 1, background: 'none', border: 'none', textAlign: 'left', font: 'inherit', color: 'inherit' }}
+                    aria-label={`Open journal entry for ${fmtDate(j.date)}`}
+                    onClick={() => selectDay(j.date)}>
+                    <span className="dot" style={{ background: MOODS[j.mood - 1].color, width: 12, height: 12, borderRadius: 4 }} />
+                    <span className="check-text">
+                      <strong>{fmtDateShort(j.date)}</strong>
+                      <span className="muted"> · {j.text || j.gratitude}</span>
+                    </span>
+                  </button>
+                  <button className="btn small ghost" aria-label={`Delete journal entry for ${fmtDate(j.date)}`}
+                    onClick={() => deleteEntry(j)}>🗑️</button>
+                </div>
               ))}
             </div>
           </Card>

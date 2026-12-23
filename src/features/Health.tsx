@@ -1,17 +1,19 @@
 import { useRef, useState } from 'react';
-import { useDayline } from '../lib/store';
-import { Bar, Card, CheckRow, Eyebrow } from '../components/ui';
-import { clamp, fmtDuration, fmtTime } from '../lib/time';
+import { useDincharya } from '../lib/store';
+import { Bar, Card, CheckRow, Empty, Eyebrow, Modal } from '../components/ui';
+import { addWater, habitDoneOn, habitStreak, last7Health, live, setSleep, setSteps, sleepDurationMinutes, stamp, todayHealth, toggleHabit, touch } from '../lib/domain';
+import { clamp, fmtDuration, fmtTime, nowIso, uid } from '../lib/time';
 
 function WaterBottle() {
-  const { state, update, toast } = useDayline();
+  const { state, update, toast, celebrate } = useDincharya();
   const [ticked, setTicked] = useState(0);
-  const frac = clamp(state.waterMl / state.waterGoalMl, 0, 1);
-  const glasses = Math.round(state.waterMl / 250);
+  const health = todayHealth(state);
+  const frac = clamp(health.waterMl / state.waterGoalMl, 0, 1);
+  const glasses = Math.round(health.waterMl / 250);
   const goalGlasses = Math.round(state.waterGoalMl / 250);
   const add = (ml: number) => {
-    update((d) => { d.waterMl = clamp(d.waterMl + ml, 0, d.waterGoalMl); });
-    if (ml > 0) { setTicked(Date.now()); if (state.waterMl + ml >= state.waterGoalMl) toast('Water goal smashed 💧🎉'); }
+    update((d) => { addWater(d, ml); });
+    if (ml > 0) { setTicked(Date.now()); if (health.waterMl < state.waterGoalMl && health.waterMl + ml >= state.waterGoalMl) { toast('Water goal smashed 💧🎉'); celebrate(); }; }
   };
   const waterY = 268 - frac * 196;
   return (
@@ -52,9 +54,9 @@ function WaterBottle() {
         <div className="row wrap" style={{ justifyContent: 'center' }}>
           <button className="btn small" onClick={() => add(250)}>+250 ml</button>
           <button className="btn small ghost" onClick={() => add(500)}>+500 ml</button>
-          <button className="btn small ghost" onClick={() => add(-250)} disabled={state.waterMl === 0}>Undo</button>
+          <button className="btn small ghost" onClick={() => add(-250)} disabled={health.waterMl === 0}>Undo</button>
         </div>
-        <p className="muted small">{state.waterMl} ml of {state.waterGoalMl} ml · syncs with your Today card</p>
+        <p className="muted small">{health.waterMl} ml of {state.waterGoalMl} ml{health.waterMl > state.waterGoalMl ? ' — over goal, nicely hydrated' : ''} · syncs with your Today card</p>
       </div>
     </Card>
   );
@@ -75,13 +77,14 @@ const fracToBed = (f: number) => (20 * 60 + f * 720) % 1440;
 const fracToWake = (f: number) => 4 * 60 + (f - 0.5) * 720;
 
 function SleepArc() {
-  const { state, update } = useDayline();
+  const { state, update } = useDincharya();
   const svgRef = useRef<SVGSVGElement>(null);
   const dragging = useRef<'bed' | 'wake' | null>(null);
 
-  const duration = (state.wake + 1440 - state.bedtime) % 1440;
+  const health = todayHealth(state);
+  const duration = sleepDurationMinutes(health.bedtime, health.wake);
   const quality = duration >= 7.5 * 60 ? 'Well rested' : duration >= 6.5 * 60 ? 'Decent' : 'Too short';
-  const onTarget = duration >= 7.5 * 60 && duration <= 9 * 60;
+  const onTarget = Math.abs(duration - state.sleepGoalMinutes) <= 30;
 
   const setFromPointer = (e: React.PointerEvent) => {
     if (!dragging.current || !svgRef.current) return;
@@ -94,22 +97,23 @@ function SleepArc() {
     const snap = (m: number) => Math.round(m / 15) * 15;
     if (dragging.current === 'bed') {
       const f = clamp(frac, 0, 0.5);
-      update((d) => { d.bedtime = snap(fracToBed(f)) % 1440; });
+      update((d) => { const h = todayHealth(d); setSleep(d, snap(fracToBed(f)) % 1440, h.wake); });
     } else {
       const f = clamp(frac, 0.5, 1);
-      update((d) => { d.wake = snap(fracToWake(f)); });
+      update((d) => { const h = todayHealth(d); setSleep(d, h.bedtime, snap(fracToWake(f))); });
     }
   };
 
-  const [bx, by] = arcPoint(bedToFrac(state.bedtime));
-  const [wx, wy] = arcPoint(wakeToFrac(state.wake));
+  const [bx, by] = arcPoint(bedToFrac(health.bedtime));
+  const [wx, wy] = arcPoint(wakeToFrac(health.wake));
   const arcPath = (f1: number, f2: number) => {
     const [x1, y1] = arcPoint(f1), [x2, y2] = arcPoint(f2);
     return `M${x1} ${y1} A${ARC.r} ${ARC.r} 0 0 1 ${x2} ${y2}`;
   };
   const step = (which: 'bed' | 'wake', delta: number) => update((d) => {
-    if (which === 'bed') d.bedtime = (d.bedtime + delta + 1440) % 1440;
-    else d.wake = clamp(d.wake + delta, 3 * 60, 12 * 60);
+    const h = todayHealth(d);
+    if (which === 'bed') setSleep(d, h.bedtime + delta, h.wake);
+    else setSleep(d, h.bedtime, clamp(h.wake + delta, 3 * 60, 12 * 60));
   });
 
   return (
@@ -117,9 +121,9 @@ function SleepArc() {
       <svg ref={svgRef} viewBox="0 0 380 220" style={{ width: '100%', display: 'block', touchAction: 'none' }}
         onPointerMove={setFromPointer}
         onPointerUp={() => { dragging.current = null; }}
-        role="img" aria-label={`Sleep from ${fmtTime(state.bedtime)} to ${fmtTime(state.wake)}, ${fmtDuration(duration)}`}>
+        role="img" aria-label={`Sleep from ${fmtTime(health.bedtime)} to ${fmtTime(health.wake)}, ${fmtDuration(duration)}`}>
         <path d={arcPath(0, 1)} fill="none" stroke="var(--track)" strokeWidth="20" strokeLinecap="round" />
-        <path d={arcPath(bedToFrac(state.bedtime), wakeToFrac(state.wake))} fill="none" stroke="#5b6abf"
+        <path d={arcPath(bedToFrac(health.bedtime), wakeToFrac(health.wake))} fill="none" stroke="#5b6abf"
           strokeWidth="20" strokeLinecap="round" opacity="0.9" />
         <g className="sleep-handle" transform={`translate(${bx},${by})`}
           onPointerDown={(e) => { dragging.current = 'bed'; (e.target as Element).setPointerCapture?.(e.pointerId); }}>
@@ -139,16 +143,16 @@ function SleepArc() {
       <div className="row wrap" style={{ justifyContent: 'center' }}>
         <span className="chip">🌙 Bed
           <button aria-label="Bedtime 15 minutes earlier" onClick={() => step('bed', -15)}>−</button>
-          <strong>{fmtTime(state.bedtime)}</strong>
+          <strong>{fmtTime(health.bedtime)}</strong>
           <button aria-label="Bedtime 15 minutes later" onClick={() => step('bed', 15)}>+</button>
         </span>
         <span className="chip">☀️ Wake
           <button aria-label="Wake 15 minutes earlier" onClick={() => step('wake', -15)}>−</button>
-          <strong>{fmtTime(state.wake)}</strong>
+          <strong>{fmtTime(health.wake)}</strong>
           <button aria-label="Wake 15 minutes later" onClick={() => step('wake', 15)}>+</button>
         </span>
         <span className="chip" style={onTarget ? { background: '#d8f5e3', color: '#1d6b45' } : {}}>
-          {onTarget ? '✓ On target' : 'Goal 8h'}
+          {onTarget ? '✓ On target' : `Goal ${fmtDuration(state.sleepGoalMinutes)}`}
         </span>
       </div>
     </Card>
@@ -156,10 +160,12 @@ function SleepArc() {
 }
 
 function SleepWeek() {
-  const { state } = useDayline();
-  const avg = state.sleepWeek.reduce((a, b) => a + b, 0) / state.sleepWeek.length;
-  const good = state.sleepWeek.filter((h) => h >= 7).length;
-  const pts = state.sleepWeek.map((h, i) => [36 + i * 52, 128 - (h - 5) * 26] as [number, number]);
+  const { state } = useDincharya();
+  const week = last7Health(state);
+  const hours = week.map((h) => h.sleepMinutes / 60);
+  const avg = hours.reduce((a, b) => a + b, 0) / hours.length;
+  const good = hours.filter((h) => h >= 7).length;
+  const pts = hours.map((h, i) => [36 + i * 52, 128 - (Math.max(5, h) - 5) * 26] as [number, number]);
   const days = ['Thu', 'Fri', 'Sat', 'Sun', 'Mon', 'Tue', 'Wed'];
   const todayIdx = (new Date().getDay() + 3) % 7;
   return (
@@ -174,8 +180,8 @@ function SleepWeek() {
         <polyline points={pts.map((p) => p.join(',')).join(' ')} fill="none" stroke="#a8c8f7" strokeWidth="2.5" strokeLinejoin="round" />
         {pts.map(([x, y], i) => (
           <g key={i}>
-            <circle cx={x} cy={y} r="5" fill={state.sleepWeek[i] >= 7 ? '#f2c14e' : '#7db3ec'} stroke="#1a2048" strokeWidth="2" />
-            <text x={x} y={y - 11} textAnchor="middle" fontSize="10.5" fill="#dbe7fd">{state.sleepWeek[i].toFixed(1)}h</text>
+            <circle cx={x} cy={y} r="5" fill={hours[i] >= 7 ? '#f2c14e' : '#7db3ec'} stroke="#1a2048" strokeWidth="2" />
+            <text x={x} y={y - 11} textAnchor="middle" fontSize="10.5" fill="#dbe7fd">{hours[i].toFixed(1)}h</text>
             <text x={x} y="156" textAnchor="middle" fontSize="11" fill="#9aa5d4">
               {days[(todayIdx - 6 + i + 7) % 7]}
             </text>
@@ -187,24 +193,36 @@ function SleepWeek() {
 }
 
 function Steps() {
-  const { state, update, toast } = useDayline();
-  const max = Math.max(...state.stepsWeek, state.stepsGoal);
+  const { state, update, toast } = useDincharya();
+  const health = todayHealth(state);
+  const week = last7Health(state);
+  const [manual, setManual] = useState('');
+  const max = Math.max(...week.map((h) => h.steps), state.stepsGoal, 1);
   const days = ['Thu', 'Fri', 'Sat', 'Sun', 'Mon', 'Tue', 'Wed'];
   const todayIdx = (new Date().getDay() + 3) % 7;
   return (
-    <Card icon="👣" iconColor="#43b581" title="Steps" sub={`${Math.max(0, state.stepsGoal - state.steps).toLocaleString()} to your ${state.stepsGoal.toLocaleString()} goal`}>
+    <Card icon="👣" iconColor="#43b581" title="Steps" sub={`${Math.max(0, state.stepsGoal - health.steps).toLocaleString()} to your ${state.stepsGoal.toLocaleString()} goal`}>
       <div className="row">
-        <span className="big-num">{state.steps.toLocaleString()}</span>
+        <span className="big-num">{health.steps.toLocaleString()}</span>
         <span className="spacer" />
         <button className="btn small" onClick={() => {
-          update((d) => {
-            d.steps += 1000;
-            d.stepsWeek[d.stepsWeek.length - 1] = d.steps;
-          });
-          toast(state.steps + 1000 >= state.stepsGoal ? 'Step goal reached 👣🎉' : '+1,000 steps logged 👣');
+          update((d) => { setSteps(d, todayHealth(d).steps + 1000); });
+          toast(health.steps + 1000 >= state.stepsGoal ? 'Step goal reached 👣🎉' : '+1,000 steps logged 👣');
         }}>Log a walk +1,000</button>
       </div>
-      <div style={{ margin: '12px 0' }}><Bar value={state.steps / state.stepsGoal} color="#43b581" /></div>
+      <div style={{ margin: '12px 0' }}><Bar value={health.steps / state.stepsGoal} color="#43b581" /></div>
+      <form className="row" style={{ marginBottom: 10 }} onSubmit={(e) => {
+        e.preventDefault();
+        const v = parseInt(manual, 10);
+        if (Number.isNaN(v) || v < 0) return;
+        update((d) => { setSteps(d, v); });
+        setManual('');
+        toast(`Steps set to ${v.toLocaleString()} 👣`);
+      }}>
+        <input className="text-input" type="number" min="0" placeholder="Set today's steps…"
+          value={manual} onChange={(e) => setManual(e.target.value)} aria-label="Set today's steps" />
+        <button className="btn small ghost" type="submit">Set</button>
+      </form>
       <svg viewBox="0 0 380 120" style={{ width: '100%', display: 'block' }} role="img" aria-label="Steps this week">
         <path d="M0 96 Q120 58 240 84 T380 70 V120 H0 Z" fill="#a9d69b" opacity="0.65" />
         <g transform="translate(338,38)">
@@ -212,9 +230,10 @@ function Steps() {
           <path d="M-5.6 30 H5.6 L4.8 18 H-4.8 Z" fill="#e5484d" />
           <rect x="-6" y="-9" width="12" height="10" rx="2" fill="#f2b84b" />
         </g>
-        {state.stepsWeek.map((v, i) => {
+        {week.map((day, i) => {
+          const v = day.steps;
           const h = (v / max) * 78;
-          const isToday = i === state.stepsWeek.length - 1;
+          const isToday = i === week.length - 1;
           return (
             <g key={i}>
               <rect x={26 + i * 48} y={100 - h} width="30" height={h} rx="8"
@@ -230,9 +249,114 @@ function Steps() {
   );
 }
 
+const HABIT_ICONS = ['🌿', '🧘', '🏃', '📖', '💧', '🥗', '✍️', '🎸', '🧠', '😴', '🦷', '🚶'];
+
+interface HabitForm { id: string | null; name: string; icon: string }
+
+function Habits() {
+  const { state, update, toast, celebrate } = useDincharya();
+  const [form, setForm] = useState<HabitForm | null>(null);
+  const habits = live(state.habits);
+  const done = habits.filter((h) => habitDoneOn(state, h.id, state.date)).length;
+
+  const save = () => {
+    if (!form) return;
+    const name = form.name.trim();
+    const icon = form.icon.trim() || '🌿';
+    if (!name) { toast('Give your habit a name first'); return; }
+    if (habits.some((h) => h.id !== form.id && h.name.trim().toLowerCase() === name.toLowerCase())) {
+      toast(`"${name}" is already a habit`); return;
+    }
+    update((d) => {
+      if (form.id) {
+        const x = d.habits.find((y) => y.id === form.id);
+        if (x) { x.name = name; x.icon = icon; touch(x); }
+      } else {
+        d.habits.push(stamp({ id: uid(), name, icon }));
+      }
+    });
+    toast(form.id ? `Habit updated: ${icon} ${name}` : `New habit: ${icon} ${name} 🌿`);
+    setForm(null);
+  };
+
+  const deleteHabit = (id: string, name: string) => {
+    if (!window.confirm(`Delete the habit "${name}"? Its streak will no longer be tracked.`)) return;
+    update((d) => {
+      const x = d.habits.find((y) => y.id === id);
+      if (x) { x.deletedAt = nowIso(); touch(x); }
+    });
+    setForm(null);
+    toast(`Habit "${name}" removed`);
+  };
+
+  return (
+    <Card icon="🌿" iconColor="#43b581" title="Daily habits" sub={`${done} of ${habits.length} done today`}
+      action={(
+        <button className="btn small ghost" onClick={() => setForm({ id: null, name: '', icon: '🌿' })}>
+          + Add habit
+        </button>
+      )}>
+      {habits.length === 0 && <Empty icon="🌿" text="No habits yet — add your first small win." />}
+      {habits.map((h, i) => { const doneToday = habitDoneOn(state, h.id, state.date); return (
+        <div key={h.id} className="row">
+          <span className="muted small" style={{ fontFamily: 'var(--font-mono)', width: 20 }}>{i + 1}.</span>
+          <div style={{ flex: 1 }}>
+            <CheckRow done={doneToday} onToggle={() => {
+              update((d) => { toggleHabit(d, h.id); });
+              if (!doneToday && done + 1 === habits.length) { toast('All habits done today 🌿🎉'); celebrate(); }
+            }}>
+              {h.icon} {h.name}
+            </CheckRow>
+          </div>
+          <span className="habit-streak">🔥 {habitStreak(state, h.id)}d</span>
+          <button className="btn small ghost" aria-label={`Edit habit ${h.name}`}
+            onClick={() => setForm({ id: h.id, name: h.name, icon: h.icon })}>✏️</button>
+          <button className="btn small ghost" aria-label={`Delete habit ${h.name}`}
+            onClick={() => deleteHabit(h.id, h.name)}>🗑️</button>
+        </div>
+      ); })}
+      <div style={{ marginTop: 12 }}><Bar value={habits.length ? done / habits.length : 0} /></div>
+      {form && (
+        <Modal title={form.id ? 'Edit habit' : 'Add a habit'} onClose={() => setForm(null)}>
+          <form onSubmit={(e) => { e.preventDefault(); save(); }}>
+            <div className="field">
+              <label htmlFor="habit-name">Habit name</label>
+              <input id="habit-name" className="text-input" placeholder="e.g. Meditate 10 minutes"
+                value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+            </div>
+            <div className="field">
+              <label htmlFor="habit-icon">Icon</label>
+              <div className="row wrap" style={{ marginBottom: 8 }}>
+                {HABIT_ICONS.map((icon) => (
+                  <button key={icon} type="button" className="btn small ghost"
+                    aria-label={`Use icon ${icon}`} aria-pressed={form.icon === icon}
+                    style={form.icon === icon ? { background: '#d8f5e3' } : undefined}
+                    onClick={() => setForm({ ...form, icon })}>{icon}</button>
+                ))}
+              </div>
+              <input id="habit-icon" className="text-input" placeholder="Or type your own emoji…"
+                maxLength={8} value={form.icon}
+                onChange={(e) => setForm({ ...form, icon: e.target.value })} />
+            </div>
+            <div className="row wrap">
+              <button className="btn" type="submit">{form.id ? 'Save habit' : 'Add habit'}</button>
+              <button className="btn ghost" type="button" onClick={() => setForm(null)}>Cancel</button>
+              {form.id && (
+                <>
+                  <span className="spacer" />
+                  <button className="btn ghost" type="button" aria-label={`Delete habit ${form.name}`}
+                    onClick={() => deleteHabit(form.id!, form.name.trim() || 'this habit')}>🗑️ Delete</button>
+                </>
+              )}
+            </div>
+          </form>
+        </Modal>
+      )}
+    </Card>
+  );
+}
+
 export default function Health() {
-  const { state, update, toast } = useDayline();
-  const done = state.habits.filter((h) => h.done).length;
   return (
     <div>
       <Eyebrow>Health</Eyebrow>
@@ -244,27 +368,7 @@ export default function Health() {
           <SleepWeek />
         </div>
         <Steps />
-        <Card icon="🌿" iconColor="#43b581" title="Daily habits" sub={`${done} of ${state.habits.length} done today`}>
-          {state.habits.map((h, i) => (
-            <div key={h.id} className="row">
-              <span className="muted small" style={{ fontFamily: 'var(--font-mono)', width: 20 }}>{i + 1}.</span>
-              <div style={{ flex: 1 }}>
-                <CheckRow done={h.done} onToggle={() => {
-                  update((d) => {
-                    const x = d.habits.find((y) => y.id === h.id)!;
-                    x.done = !x.done;
-                    x.streak = Math.max(0, x.streak + (x.done ? 1 : -1));
-                  });
-                  if (!h.done && done + 1 === state.habits.length) toast('All habits done today 🌿🎉');
-                }}>
-                  {h.icon} {h.name}
-                </CheckRow>
-              </div>
-              <span className="habit-streak">🔥 {h.streak}d</span>
-            </div>
-          ))}
-          <div style={{ marginTop: 12 }}><Bar value={state.habits.length ? done / state.habits.length : 0} /></div>
-        </Card>
+        <Habits />
       </div>
     </div>
   );

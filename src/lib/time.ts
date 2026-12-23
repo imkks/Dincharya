@@ -1,4 +1,8 @@
-export const uid = () => Math.random().toString(36).slice(2, 9);
+export const uid = (): string =>
+  typeof crypto !== 'undefined' && 'randomUUID' in crypto
+    ? crypto.randomUUID()
+    : Math.random().toString(36).slice(2, 9) + Date.now().toString(36);
+export const nowIso = () => new Date().toISOString();
 
 export const pad = (n: number) => String(n).padStart(2, '0');
 
@@ -51,8 +55,18 @@ export function fmtDateShort(isoDate: string): string {
   });
 }
 
-export const money = (n: number) =>
-  '$' + n.toLocaleString(undefined, { maximumFractionDigits: n % 1 ? 2 : 0 });
+export function money(n: number, currency = 'INR'): string {
+  try {
+    return new Intl.NumberFormat(currency === 'INR' ? 'en-IN' : undefined, {
+      style: 'currency', currency,
+      maximumFractionDigits: n % 1 ? 2 : 0,
+    }).format(n);
+  } catch {
+    return `${currency} ${n.toLocaleString()}`;
+  }
+}
+export const addDaysIso = (isoDate: string, n: number) => iso(addDays(new Date(isoDate + 'T00:00:00'), n));
+export const monthKey = (isoDate: string) => isoDate.slice(0, 7);
 
 export const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 

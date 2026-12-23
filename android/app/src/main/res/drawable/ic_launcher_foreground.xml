@@ -1,0 +1,11 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- Sun over hills: Batch 0 placeholder icon, final art in Batch 6. -->
+    <path android:fillColor="#F59E0B"
+        android:pathData="M54,30 m-14,0 a14,14 0 1,0 28,0 a14,14 0 1,0 -28,0" />
+    <path android:fillColor="#2E9E5B"
+        android:pathData="M0,78 Q27,52 54,72 T108,66 L108,108 L0,108 Z" />
+    <path android:fillColor="#14532D"
+        android:pathData="M0,90 Q36,68 72,86 T108,84 L108,108 L0,108 Z" />
+</vector>

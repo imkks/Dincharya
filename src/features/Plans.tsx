@@ -1,11 +1,53 @@
 import { useMemo, useState } from 'react';
-import { useDayline } from '../lib/store';
-import { Bar, Card, CheckRow, Eyebrow, Modal } from '../components/ui';
+import { useDincharya } from '../lib/store';
+import { Bar, Card, CheckRow, Empty, Eyebrow, Modal } from '../components/ui';
+import { live, stamp, touch } from '../lib/domain';
 import type { Goal, Trip } from '../lib/types';
-import { addDays, daysUntil, fmtDate, fmtDateShort, iso, money, todayIso, uid } from '../lib/time';
+import { addDays, daysUntil, fmtDate, fmtDateShort, iso, money, nowIso, todayIso, uid } from '../lib/time';
 
-const goalProgress = (g: Goal) =>
-  g.milestones.length ? g.milestones.filter((m) => m.done).length / g.milestones.length : 0;
+const GOAL_COLORS = ['#4aa3df', '#43b581', '#e56ca0', '#f2b84b', '#9b6ce5', '#f28c5a', '#e5484d'];
+const SCENES: { value: Trip['scene']; label: string }[] = [
+  { value: 'beach', label: '🏖️ Beach' },
+  { value: 'mountain', label: '🏔️ Mountain' },
+  { value: 'city', label: '🌸 City' },
+];
+
+const liveMilestones = (g: Goal) => g.milestones.filter((m) => !m.deletedAt);
+const livePacking = (t: Trip) => t.packing.filter((p) => !p.deletedAt);
+const goalProgress = (g: Goal) => {
+  const ms = liveMilestones(g);
+  return ms.length ? ms.filter((m) => m.done).length / ms.length : 0;
+};
+const confirmDelete = (label: string) =>
+  window.confirm(`Delete ${label}? This can't be undone.`);
+
+/** Small round icon button used for edit/delete affordances. */
+function IconBtn({ label, onClick, children }: {
+  label: string; onClick: (e: React.MouseEvent) => void; children: React.ReactNode;
+}) {
+  return (
+    <button type="button" className="icon-btn" aria-label={label} title={label}
+      style={{ width: 32, height: 32, fontSize: 14, flex: '0 0 32px' }}
+      onClick={onClick}>{children}</button>
+  );
+}
+
+function ColorSwatches({ label, value, onChange }: {
+  label: string; value: string; onChange: (c: string) => void;
+}) {
+  return (
+    <div className="field">
+      <label>{label}</label>
+      <div className="swatch-row" role="radiogroup" aria-label={label}>
+        {GOAL_COLORS.map((c) => (
+          <button key={c} type="button" role="radio" aria-checked={value === c}
+            aria-label={`Colour ${c}`} className={`swatch ${value === c ? 'active' : ''}`}
+            style={{ background: c }} onClick={() => onChange(c)} />
+        ))}
+      </div>
+    </div>
+  );
+}
 
 /** Points along the winding trail, base -> summit. */
 const TRAIL: [number, number][] = [
@@ -19,8 +61,9 @@ function trailPoint(frac: number): [number, number] {
 }
 
 function Mountain() {
-  const { state } = useDayline();
-  const overall = state.goals.reduce((a, g) => a + goalProgress(g), 0) / Math.max(1, state.goals.length);
+  const { state } = useDincharya();
+  const goals = live(state.goals);
+  const overall = goals.reduce((a, g) => a + goalProgress(g), 0) / Math.max(1, goals.length);
   const [hx, hy] = trailPoint(overall);
   return (
     <svg viewBox="0 0 460 370" style={{ width: '100%', display: 'block' }} role="img"
@@ -39,8 +82,8 @@ function Mountain() {
       <path d="M0 370 Q120 318 240 352 T460 344 V370 Z" fill="#7cbf7e" />
       <path d={`M${TRAIL.map((p) => p.join(' ')).join(' L')}`} fill="none" stroke="#fff" strokeWidth="3.5"
         strokeDasharray="1 9" strokeLinecap="round" />
-      {state.goals.map((g, i) => {
-        const frac = 0.18 + (i / Math.max(1, state.goals.length)) * 0.74;
+      {goals.map((g, i) => {
+        const frac = 0.18 + (i / Math.max(1, goals.length)) * 0.74;
         const [x, y] = trailPoint(frac);
         const done = goalProgress(g) === 1;
         return (
@@ -99,16 +142,19 @@ function TripScene({ scene }: { scene: Trip['scene'] }) {
   );
 }
 
-function TripCard({ trip }: { trip: Trip }) {
-  const { update, toast } = useDayline();
+function TripCard({ trip, onEdit, onDelete }: {
+  trip: Trip; onEdit: (t: Trip) => void; onDelete: (t: Trip) => void;
+}) {
+  const { state, update, toast } = useDincharya();
   const [flipped, setFlipped] = useState(false);
   const [item, setItem] = useState('');
-  const packed = trip.packing.filter((p) => p.packed).length;
+  const packing = livePacking(trip);
+  const packed = packing.filter((p) => p.packed).length;
   const days = daysUntil(trip.startDate);
   return (
     <div className={`flip ${flipped ? 'flipped' : ''}`} onClick={() => setFlipped((f) => !f)}
       role="button" tabIndex={0} aria-label={`${trip.destination} postcard. Activate to flip for packing list.`}
-      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setFlipped((f) => !f); } }}>
+      onKeyDown={(e) => { if (e.target !== e.currentTarget) return; if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setFlipped((f) => !f); } }}>
       <div className="flip-inner">
         <div className="flip-face">
           <div className="trip-scene">
@@ -116,9 +162,15 @@ function TripCard({ trip }: { trip: Trip }) {
             <span className="trip-countdown">{days >= 0 ? `${days} days` : 'done'}</span>
           </div>
           <div className="trip-body">
-            <h3 style={{ fontSize: 22 }}>{trip.destination}</h3>
+            <div className="row">
+              <h3 style={{ fontSize: 22, flex: 1 }}>{trip.destination}</h3>
+              <IconBtn label={`Edit trip to ${trip.destination}`}
+                onClick={(e) => { e.stopPropagation(); onEdit(trip); }}>✏️</IconBtn>
+              <IconBtn label={`Delete trip to ${trip.destination}`}
+                onClick={(e) => { e.stopPropagation(); onDelete(trip); }}>🗑️</IconBtn>
+            </div>
             <p className="muted small">{trip.place} · {fmtDateShort(trip.startDate)} – {fmtDateShort(trip.endDate)} · with {trip.who}</p>
-            <p className="small" style={{ marginTop: 8 }}>🎒 {packed}/{trip.packing.length} packed · budget {money(trip.budget)}</p>
+            <p className="small" style={{ marginTop: 8 }}>🎒 {packed}/{packing.length} packed · budget {money(trip.budget, state.currency)}</p>
             <p className="small muted" style={{ marginTop: 6 }}>Tap to flip for the packing list ↻</p>
           </div>
           <span className="stamp">{trip.destination} ✈</span>
@@ -126,42 +178,272 @@ function TripCard({ trip }: { trip: Trip }) {
         <div className="flip-face flip-back" onClick={(e) => e.stopPropagation()}>
           <h3>Packing · {trip.destination}</h3>
           <p className="muted small" style={{ margin: '4px 0 10px' }}>
-            {trip.packing.length ? Math.round((packed / trip.packing.length) * 100) : 0}% ready
+            {packing.length ? Math.round((packed / packing.length) * 100) : 0}% ready
           </p>
-          <Bar value={trip.packing.length ? packed / trip.packing.length : 0} color="#e56ca0" />
+          <Bar value={packing.length ? packed / packing.length : 0} color="#e56ca0" />
           <div style={{ marginTop: 10 }}>
-            {trip.packing.map((p) => (
+            {packing.map((p) => (
               <CheckRow key={p.id} done={p.packed} onToggle={() => update((d) => {
                 const t = d.trips.find((x) => x.id === trip.id)!;
                 const it = t.packing.find((x) => x.id === p.id)!;
-                it.packed = !it.packed;
-                if (t.packing.every((x) => x.packed)) toast(`All packed for ${trip.destination}! 🎒`);
+                it.packed = !it.packed; touch(it); touch(t);
+                const liveItems = t.packing.filter((x) => !x.deletedAt);
+                if (liveItems.length && liveItems.every((x) => x.packed)) toast(`All packed for ${trip.destination}! 🎒`);
               })}>{p.item}</CheckRow>
             ))}
           </div>
           <form className="row" style={{ marginTop: 8 }} onSubmit={(e) => {
             e.preventDefault();
             if (!item.trim()) return;
-            update((d) => { d.trips.find((x) => x.id === trip.id)!.packing.push({ id: uid(), item: item.trim(), packed: false }); });
+            update((d) => {
+              const t = d.trips.find((x) => x.id === trip.id)!;
+              t.packing.push(stamp({ id: uid(), item: item.trim(), packed: false }));
+              touch(t);
+            });
             setItem('');
           }}>
-            <input className="text-input" placeholder="Add item…" value={item} onChange={(e) => setItem(e.target.value)} />
+            <input className="text-input" placeholder="Add item…" value={item}
+              aria-label={`New packing item for ${trip.destination}`}
+              onChange={(e) => setItem(e.target.value)} />
             <button className="btn small" type="submit">Add</button>
           </form>
-          <button className="btn small ghost" style={{ marginTop: 12 }} onClick={() => setFlipped(false)}>Flip back ↩</button>
+          <div className="row" style={{ marginTop: 12 }}>
+            <button className="btn small ghost" onClick={() => setFlipped(false)}>Flip back ↩</button>
+            <button className="btn small ghost" onClick={() => onEdit(trip)}>Edit trip ✏️</button>
+          </div>
         </div>
       </div>
     </div>
   );
 }
 
+/* ---------- goal editor (create + edit, with milestone list) ---------- */
+interface MilestoneDraft { id: string | null; title: string; done: boolean }
+interface GoalForm {
+  title: string; category: string; deadline: string; color: string;
+  milestones: MilestoneDraft[];
+}
+const blankGoalForm = (): GoalForm => ({
+  title: '', category: 'Health', deadline: '', color: GOAL_COLORS[0],
+  milestones: [{ id: uid(), title: '', done: false }],
+});
+
+function GoalEditor({ goal, onClose }: { goal: Goal | null; onClose: () => void }) {
+  const { update, toast } = useDincharya();
+  const [form, setForm] = useState<GoalForm>(() => goal ? {
+    title: goal.title, category: goal.category, deadline: goal.deadline, color: goal.color,
+    milestones: liveMilestones(goal).map((m) => ({ id: m.id, title: m.title, done: m.done })),
+  } : blankGoalForm());
+  const setMs = (i: number, patch: Partial<MilestoneDraft>) =>
+    setForm((f) => ({ ...f, milestones: f.milestones.map((m, j) => (j === i ? { ...m, ...patch } : m)) }));
+
+  const save = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!form.title.trim()) return;
+    const drafts = form.milestones.filter((m) => m.title.trim());
+    update((d) => {
+      if (!goal) {
+        d.goals.push(stamp({
+          id: uid(), title: form.title.trim(), category: form.category.trim() || 'General',
+          deadline: form.deadline || iso(addDays(new Date(), 90)), color: form.color,
+          milestones: (drafts.length ? drafts : [{ id: null, title: 'First step', done: false }])
+            .map((m) => stamp({ id: uid(), title: m.title.trim(), done: m.done })),
+        }));
+        return;
+      }
+      const g = d.goals.find((x) => x.id === goal.id);
+      if (!g) return;
+      g.title = form.title.trim();
+      g.category = form.category.trim() || 'General';
+      g.deadline = form.deadline || g.deadline;
+      g.color = form.color;
+      const kept = new Set(drafts.map((m) => m.id).filter(Boolean));
+      for (const m of g.milestones) {
+        if (!m.deletedAt && !kept.has(m.id)) { m.deletedAt = nowIso(); touch(m); }
+      }
+      for (const m of drafts) {
+        const existing = m.id ? g.milestones.find((x) => x.id === m.id) : undefined;
+        if (existing) { existing.title = m.title.trim(); existing.done = m.done; touch(existing); }
+        else g.milestones.push(stamp({ id: uid(), title: m.title.trim(), done: m.done }));
+      }
+      touch(g);
+    });
+    onClose();
+    toast(goal ? 'Goal updated 🚩' : 'Goal planted on the mountain 🏔️');
+  };
+
+  return (
+    <Modal title={goal ? 'Edit goal 🚩' : 'New goal 🚩'} onClose={onClose}>
+      <form onSubmit={save}>
+        <div className="field"><label htmlFor="goal-title">Goal</label>
+          <input id="goal-title" className="text-input" required value={form.title} placeholder="e.g. Learn to surf"
+            onChange={(e) => setForm({ ...form, title: e.target.value })} /></div>
+        <div className="field"><label htmlFor="goal-category">Category</label>
+          <input id="goal-category" className="text-input" value={form.category}
+            onChange={(e) => setForm({ ...form, category: e.target.value })} /></div>
+        <div className="field"><label htmlFor="goal-deadline">Deadline</label>
+          <input id="goal-deadline" type="date" className="text-input" value={form.deadline}
+            onChange={(e) => setForm({ ...form, deadline: e.target.value })} /></div>
+        <ColorSwatches label="Flag colour" value={form.color}
+          onChange={(color) => setForm({ ...form, color })} />
+        <div className="field">
+          <label>Milestones</label>
+          {form.milestones.map((m, i) => (
+            <div key={m.id ?? `new-${i}`} className="row" style={{ marginBottom: 8 }}>
+              <input type="checkbox" checked={m.done}
+                aria-label={`Milestone ${i + 1} done`}
+                onChange={(e) => setMs(i, { done: e.target.checked })} />
+              <input className="text-input" value={m.title} placeholder={`Milestone ${i + 1}`}
+                aria-label={`Milestone ${i + 1} title`}
+                onChange={(e) => setMs(i, { title: e.target.value })} />
+              <IconBtn label={`Remove milestone ${i + 1}`}
+                onClick={() => setForm((f) => ({ ...f, milestones: f.milestones.filter((_, j) => j !== i) }))}>✕</IconBtn>
+            </div>
+          ))}
+          <button type="button" className="btn small ghost"
+            onClick={() => setForm((f) => ({ ...f, milestones: [...f.milestones, { id: uid(), title: '', done: false }] }))}>
+            + Milestone
+          </button>
+        </div>
+        <div className="row">
+          <button className="btn" type="submit">{goal ? 'Save goal' : 'Add goal'}</button>
+          <button className="btn ghost" type="button" onClick={onClose}>Cancel</button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+/* ---------- trip editor (create + edit, with packing list) ---------- */
+interface PackingDraft { id: string | null; item: string; packed: boolean }
+interface TripForm {
+  destination: string; place: string; startDate: string; endDate: string;
+  who: string; budget: string; scene: Trip['scene']; packing: PackingDraft[];
+}
+
+function TripEditor({ trip, onClose }: { trip: Trip | null; onClose: () => void }) {
+  const { state, update, toast } = useDincharya();
+  const [form, setForm] = useState<TripForm>(() => trip ? {
+    destination: trip.destination, place: trip.place, startDate: trip.startDate,
+    endDate: trip.endDate, who: trip.who, budget: String(trip.budget), scene: trip.scene,
+    packing: livePacking(trip).map((p) => ({ id: p.id, item: p.item, packed: p.packed })),
+  } : {
+    destination: '', place: '', startDate: '', endDate: '', who: '',
+    budget: String(state.currency === 'INR' ? 30000 : 500), scene: 'beach',
+    packing: [
+      { id: uid(), item: 'Passport / ID', packed: false },
+      { id: uid(), item: 'Charger', packed: false },
+    ],
+  });
+  const setPack = (i: number, patch: Partial<PackingDraft>) =>
+    setForm((f) => ({ ...f, packing: f.packing.map((p, j) => (j === i ? { ...p, ...patch } : p)) }));
+
+  const save = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!form.destination.trim() || !form.startDate) return;
+    const endDate = form.endDate && form.endDate >= form.startDate
+      ? form.endDate
+      : iso(addDays(new Date(form.startDate + 'T00:00:00'), 3));
+    const budget = Math.max(0, parseFloat(form.budget) || 0);
+    const drafts = form.packing.filter((p) => p.item.trim());
+    update((d) => {
+      if (!trip) {
+        d.trips.push(stamp({
+          id: uid(), destination: form.destination.trim(), place: form.place.trim() || 'Adventure',
+          startDate: form.startDate, endDate, who: form.who.trim() || 'Solo',
+          budget, scene: form.scene,
+          packing: drafts.map((p) => stamp({ id: uid(), item: p.item.trim(), packed: p.packed })),
+        }));
+        return;
+      }
+      const t = d.trips.find((x) => x.id === trip.id);
+      if (!t) return;
+      t.destination = form.destination.trim();
+      t.place = form.place.trim() || 'Adventure';
+      t.startDate = form.startDate;
+      t.endDate = endDate;
+      t.who = form.who.trim() || 'Solo';
+      t.budget = budget;
+      t.scene = form.scene;
+      const kept = new Set(drafts.map((p) => p.id).filter(Boolean));
+      for (const p of t.packing) {
+        if (!p.deletedAt && !kept.has(p.id)) { p.deletedAt = nowIso(); touch(p); }
+      }
+      for (const p of drafts) {
+        const existing = p.id ? t.packing.find((x) => x.id === p.id) : undefined;
+        if (existing) { existing.item = p.item.trim(); existing.packed = p.packed; touch(existing); }
+        else t.packing.push(stamp({ id: uid(), item: p.item.trim(), packed: p.packed }));
+      }
+      touch(t);
+    });
+    onClose();
+    toast(trip ? 'Trip updated ✈️' : 'Postcard added ✈️');
+  };
+
+  return (
+    <Modal title={trip ? 'Edit trip ✈️' : 'New trip ✈️'} onClose={onClose}>
+      <form onSubmit={save}>
+        <div className="field"><label htmlFor="trip-destination">Destination</label>
+          <input id="trip-destination" className="text-input" required value={form.destination}
+            onChange={(e) => setForm({ ...form, destination: e.target.value })} /></div>
+        <div className="field"><label htmlFor="trip-place">Place / occasion</label>
+          <input id="trip-place" className="text-input" value={form.place}
+            onChange={(e) => setForm({ ...form, place: e.target.value })} /></div>
+        <div className="row" style={{ alignItems: 'flex-start' }}>
+          <div className="field" style={{ flex: 1 }}><label htmlFor="trip-start">Start date</label>
+            <input id="trip-start" type="date" required className="text-input" value={form.startDate}
+              onChange={(e) => setForm({ ...form, startDate: e.target.value })} /></div>
+          <div className="field" style={{ flex: 1 }}><label htmlFor="trip-end">End date</label>
+            <input id="trip-end" type="date" className="text-input" value={form.endDate} min={form.startDate || undefined}
+              onChange={(e) => setForm({ ...form, endDate: e.target.value })} /></div>
+        </div>
+        <div className="field"><label htmlFor="trip-who">Who's going</label>
+          <input id="trip-who" className="text-input" value={form.who} placeholder="e.g. Solo, or with Priya"
+            onChange={(e) => setForm({ ...form, who: e.target.value })} /></div>
+        <div className="row" style={{ alignItems: 'flex-start' }}>
+          <div className="field" style={{ flex: 1 }}><label htmlFor="trip-budget">Budget ({state.currency})</label>
+            <input id="trip-budget" className="text-input" type="number" min="0" step="1" value={form.budget}
+              onChange={(e) => setForm({ ...form, budget: e.target.value })} /></div>
+          <div className="field" style={{ flex: 1 }}><label htmlFor="trip-scene">Postcard scene</label>
+            <select id="trip-scene" className="text-input" value={form.scene}
+              onChange={(e) => setForm({ ...form, scene: e.target.value as Trip['scene'] })}>
+              {SCENES.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
+            </select></div>
+        </div>
+        <div className="field">
+          <label>Packing list</label>
+          {form.packing.map((p, i) => (
+            <div key={p.id ?? `new-${i}`} className="row" style={{ marginBottom: 8 }}>
+              <input type="checkbox" checked={p.packed}
+                aria-label={`Packing item ${i + 1} packed`}
+                onChange={(e) => setPack(i, { packed: e.target.checked })} />
+              <input className="text-input" value={p.item} placeholder={`Item ${i + 1}`}
+                aria-label={`Packing item ${i + 1}`}
+                onChange={(e) => setPack(i, { item: e.target.value })} />
+              <IconBtn label={`Remove packing item ${i + 1}`}
+                onClick={() => setForm((f) => ({ ...f, packing: f.packing.filter((_, j) => j !== i) }))}>✕</IconBtn>
+            </div>
+          ))}
+          <button type="button" className="btn small ghost"
+            onClick={() => setForm((f) => ({ ...f, packing: [...f.packing, { id: uid(), item: '', packed: false }] }))}>
+            + Packing item
+          </button>
+        </div>
+        <div className="row">
+          <button className="btn" type="submit">{trip ? 'Save trip' : 'Add trip'}</button>
+          <button className="btn ghost" type="button" onClick={onClose}>Cancel</button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
 export default function Plans() {
-  const { state, update, toast } = useDayline();
+  const { state, update, toast } = useDincharya();
   const [view, setView] = useState<'goals' | 'week' | 'month'>('goals');
-  const [addingGoal, setAddingGoal] = useState(false);
-  const [addingTrip, setAddingTrip] = useState(false);
-  const [goalForm, setGoalForm] = useState({ title: '', category: 'Health', deadline: '', milestone: '' });
-  const [tripForm, setTripForm] = useState({ destination: '', place: '', startDate: '', who: '' });
+  // null = closed; { goal: null } = creating; { goal } = editing that goal.
+  const [goalEditor, setGoalEditor] = useState<{ goal: Goal | null } | null>(null);
+  const [tripEditor, setTripEditor] = useState<{ trip: Trip | null } | null>(null);
 
   const weekDays = useMemo(() => {
     const monday = addDays(new Date(), -((new Date().getDay() + 6) % 7));
@@ -173,11 +455,34 @@ export default function Plans() {
     const start = addDays(first, -((first.getDay() + 6) % 7));
     return Array.from({ length: 42 }, (_, i) => addDays(start, i));
   }, []);
-  const eventsOn = (dateIso: string) => [
-    ...state.trips.filter((t) => t.startDate === dateIso).map((t) => ({ label: `✈ ${t.destination}`, color: '#e56ca0' })),
-    ...state.goals.filter((g) => g.deadline === dateIso).map((g) => ({ label: `🏁 ${g.title}`, color: g.color })),
-    ...state.birthdays.filter((b) => b.date === dateIso).map((b) => ({ label: `🎂 ${b.name}`, color: '#f2b84b' })),
-  ];
+  const goals = live(state.goals);
+  const trips = live(state.trips);
+  const eventsOn = (dateIso: string) => {
+    const [, m, d] = dateIso.split('-').map(Number);
+    return [
+      ...trips.filter((t) => t.startDate === dateIso).map((t) => ({ label: `✈ ${t.destination}`, color: '#e56ca0' })),
+      ...goals.filter((g) => g.deadline === dateIso).map((g) => ({ label: `🏁 ${g.title}`, color: g.color })),
+      ...live(state.birthdays).filter((b) => b.month === m && b.day === d).map((b) => ({ label: `🎂 ${b.name}`, color: '#f2b84b' })),
+      ...live(state.blocks).filter((b) => b.date === dateIso).map((b) => ({ label: b.title, color: b.color })),
+    ];
+  };
+
+  const deleteGoal = (g: Goal) => {
+    if (!confirmDelete(`the goal “${g.title}”`)) return;
+    update((d) => {
+      const goal = d.goals.find((x) => x.id === g.id);
+      if (goal) { goal.deletedAt = nowIso(); touch(goal); }
+    });
+    toast(`Goal “${g.title}” deleted`);
+  };
+  const deleteTrip = (t: Trip) => {
+    if (!confirmDelete(`the trip to ${t.destination}`)) return;
+    update((d) => {
+      const trip = d.trips.find((x) => x.id === t.id);
+      if (trip) { trip.deletedAt = nowIso(); touch(trip); }
+    });
+    toast(`Trip to ${t.destination} deleted`);
+  };
 
   return (
     <div>
@@ -189,7 +494,7 @@ export default function Plans() {
           <Mountain />
         </Card>
         <Card icon="🚩" iconColor="#43b581" title={`Goals ${new Date().getFullYear() + 1}`} sub="Tick a milestone, watch the flags move"
-          action={<button className="btn small" onClick={() => setAddingGoal(true)}>+ Goal</button>}>
+          action={<button className="btn small" onClick={() => setGoalEditor({ goal: null })}>+ Goal</button>}>
           <div className="row wrap" style={{ marginBottom: 14 }}>
             {(['goals', 'week', 'month'] as const).map((v) => (
               <button key={v} className={`cat-chip ${view === v ? 'active' : ''}`} onClick={() => setView(v)}>
@@ -197,21 +502,24 @@ export default function Plans() {
               </button>
             ))}
           </div>
-          {view === 'goals' && state.goals.map((g) => (
+          {view === 'goals' && goals.length === 0 && <Empty icon="🏔️" text="Basecamp. Add your first goal and plant a flag." />}
+          {view === 'goals' && goals.map((g) => (
             <div key={g.id} style={{ marginBottom: 18 }}>
               <div className="row">
                 <span className="dot" style={{ background: g.color, width: 11, height: 11 }} />
                 <strong style={{ flex: 1 }}>{g.title}</strong>
                 <span className="muted small">{g.category} · by {fmtDateShort(g.deadline)} · {Math.round(goalProgress(g) * 100)}%</span>
+                <IconBtn label={`Edit goal ${g.title}`} onClick={() => setGoalEditor({ goal: g })}>✏️</IconBtn>
+                <IconBtn label={`Delete goal ${g.title}`} onClick={() => deleteGoal(g)}>🗑️</IconBtn>
               </div>
               <div style={{ margin: '6px 0 4px 21px' }}><Bar value={goalProgress(g)} color={g.color} /></div>
               <div style={{ marginLeft: 14 }}>
-                {g.milestones.map((m) => (
+                {liveMilestones(g).map((m) => (
                   <CheckRow key={m.id} done={m.done} onToggle={() => {
                     update((d) => {
                       const goal = d.goals.find((x) => x.id === g.id)!;
                       const ms = goal.milestones.find((x) => x.id === m.id)!;
-                      ms.done = !ms.done;
+                      ms.done = !ms.done; touch(ms); touch(goal);
                     });
                     if (!m.done) toast(`Milestone done: ${m.title} 🚩`);
                   }}>{m.title}</CheckRow>
@@ -227,10 +535,7 @@ export default function Plans() {
                   <div key={di} className={`week-day ${di === todayIso() ? 'today' : ''}`}>
                     <div className="dow">{d.toLocaleDateString(undefined, { weekday: 'short' })}</div>
                     <div className="dnum">{d.getDate()}</div>
-                    {di === todayIso() && state.blocks.slice(0, 3).map((b) => (
-                      <div key={b.id} className="week-dot-item"><span className="dot" style={{ background: b.color }} />{b.title}</div>
-                    ))}
-                    {eventsOn(di).map((e, i) => (
+                    {eventsOn(di).slice(0, 4).map((e, i) => (
                       <div key={i} className="week-dot-item"><span className="dot" style={{ background: e.color }} />{e.label}</div>
                     ))}
                   </div>
@@ -263,77 +568,27 @@ export default function Plans() {
 
       <div className="row" style={{ margin: '26px 0 14px' }}>
         <h3 style={{ fontSize: 22, flex: 1 }}>Trips &amp; events ✈️</h3>
-        <button className="btn small" onClick={() => setAddingTrip(true)}>+ Trip</button>
+        <button className="btn small" onClick={() => setTripEditor({ trip: null })}>+ Trip</button>
       </div>
       <div className="trip-row">
-        {state.trips.map((t) => <TripCard key={t.id} trip={t} />)}
+        {trips.length === 0 && <Empty icon="✈️" text="No trips yet. Add a postcard to look forward to." />}
+        {trips.map((t) => (
+          <TripCard key={t.id} trip={t}
+            onEdit={(trip) => setTripEditor({ trip })}
+            onDelete={deleteTrip} />
+        ))}
       </div>
 
-      {addingGoal && (
-        <Modal title="New goal 🚩" onClose={() => setAddingGoal(false)}>
-          <form onSubmit={(e) => {
-            e.preventDefault();
-            if (!goalForm.title.trim()) return;
-            update((d) => {
-              d.goals.push({
-                id: uid(), title: goalForm.title.trim(), category: goalForm.category,
-                deadline: goalForm.deadline || iso(addDays(new Date(), 90)), color: '#4aa3df',
-                milestones: goalForm.milestone.trim()
-                  ? [{ id: uid(), title: goalForm.milestone.trim(), done: false }]
-                  : [{ id: uid(), title: 'First step', done: false }],
-              });
-            });
-            setAddingGoal(false); toast('Goal planted on the mountain 🏔️');
-          }}>
-            <div className="field"><label>Goal</label>
-              <input className="text-input" required value={goalForm.title} placeholder="e.g. Learn to surf"
-                onChange={(e) => setGoalForm({ ...goalForm, title: e.target.value })} /></div>
-            <div className="field"><label>Category</label>
-              <input className="text-input" value={goalForm.category}
-                onChange={(e) => setGoalForm({ ...goalForm, category: e.target.value })} /></div>
-            <div className="field"><label>Deadline</label>
-              <input type="date" className="text-input" value={goalForm.deadline}
-                onChange={(e) => setGoalForm({ ...goalForm, deadline: e.target.value })} /></div>
-            <div className="field"><label>First milestone</label>
-              <input className="text-input" value={goalForm.milestone} placeholder="e.g. Book a lesson"
-                onChange={(e) => setGoalForm({ ...goalForm, milestone: e.target.value })} /></div>
-            <button className="btn" type="submit">Add goal</button>
-          </form>
-        </Modal>
+      {goalEditor && (
+        <GoalEditor key={goalEditor.goal?.id ?? 'new'} goal={goalEditor.goal}
+          onClose={() => setGoalEditor(null)} />
       )}
-      {addingTrip && (
-        <Modal title="New trip ✈️" onClose={() => setAddingTrip(false)}>
-          <form onSubmit={(e) => {
-            e.preventDefault();
-            if (!tripForm.destination.trim() || !tripForm.startDate) return;
-            update((d) => {
-              d.trips.push({
-                id: uid(), destination: tripForm.destination.trim(), place: tripForm.place.trim() || 'Adventure',
-                startDate: tripForm.startDate, endDate: iso(addDays(new Date(tripForm.startDate + 'T00:00:00'), 3)),
-                who: tripForm.who.trim() || 'Solo', budget: 500, scene: 'beach',
-                packing: [{ id: uid(), item: 'Passport / ID', packed: false }, { id: uid(), item: 'Charger', packed: false }],
-              });
-            });
-            setAddingTrip(false); toast('Postcard added ✈️');
-          }}>
-            <div className="field"><label>Destination</label>
-              <input className="text-input" required value={tripForm.destination}
-                onChange={(e) => setTripForm({ ...tripForm, destination: e.target.value })} /></div>
-            <div className="field"><label>Place / occasion</label>
-              <input className="text-input" value={tripForm.place}
-                onChange={(e) => setTripForm({ ...tripForm, place: e.target.value })} /></div>
-            <div className="field"><label>Start date</label>
-              <input type="date" required className="text-input" value={tripForm.startDate}
-                onChange={(e) => setTripForm({ ...tripForm, startDate: e.target.value })} /></div>
-            <div className="field"><label>Who's going</label>
-              <input className="text-input" value={tripForm.who}
-                onChange={(e) => setTripForm({ ...tripForm, who: e.target.value })} /></div>
-            <button className="btn" type="submit">Add trip</button>
-          </form>
-        </Modal>
+      {tripEditor && (
+        <TripEditor key={tripEditor.trip?.id ?? 'new'} trip={tripEditor.trip}
+          onClose={() => setTripEditor(null)} />
       )}
       <p className="muted small" style={{ marginTop: 8 }}>
-        Next summit: {state.goals[0]?.title} by {state.goals[0] ? fmtDate(state.goals[0].deadline) : ''}.
+        {goals[0] ? `Next summit: ${goals[0].title} by ${fmtDate(goals[0].deadline)}.` : 'Your mountain is waiting for its first flag.'}
       </p>
     </div>
   );

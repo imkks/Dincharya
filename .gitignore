@@ -5,3 +5,16 @@ dist-ssr
 .DS_Store
 .vite
 *.tsbuildinfo
+test-results/
+playwright-report/
+playwright/.cache/
+
+# Android
+.gradle/
+android/**/build/
+android/local.properties
+*.apk
+*.aab
+captures/
+.kotlin/
+hs_err_pid*.log

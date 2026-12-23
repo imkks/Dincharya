@@ -144,3 +144,16 @@
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }
+
+/* Phase 2/3: celebrations, focus visibility, resize handle, reduced motion */
+.confetti { position: fixed; inset: 0; pointer-events: none; z-index: 90; overflow: hidden; }
+.confetti span { position: absolute; top: -16px; width: 9px; height: 14px; border-radius: 2px; opacity: 0; animation: confetti-fall 1.5s ease-in forwards; }
+@keyframes confetti-fall { 0% { opacity: 1; transform: translateY(0) rotate(0deg); } 100% { opacity: 0; transform: translateY(105vh) rotate(560deg); } }
+:focus-visible { outline: 3px solid var(--accent, #6c6ce5); outline-offset: 2px; border-radius: 6px; }
+.tl-resize { position: absolute; right: 0; top: 0; bottom: 0; width: 14px; cursor: ew-resize; touch-action: none; }
+.tl-resize::after { content: ''; position: absolute; right: 3px; top: 25%; bottom: 25%; width: 3px; border-radius: 2px; background: rgba(255,255,255,.75); }
+.tl-block { position: absolute; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+  .confetti { display: none; }
+}
